@@ -36,6 +36,8 @@ const P = {
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
   refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  translate: '<path d="M4 6h9M8.5 4v2M11.5 6c-1 3.8-3.7 6.6-7 8M6 9.5c1.3 2 3 3.4 5 4.5M12.5 20l4-9 4 9M14 17h5"/>',
+  money: '<circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.9-1.6-1.4-2.8-1.4-1.6 0-2.8.9-2.8 2.1 0 2.9 5.6 1.4 5.6 4.2 0 1.2-1.2 2.1-2.8 2.1-1.2 0-2.3-.6-2.9-1.5M12 6.2v11.6"/>',
   sparkle: '<path d="M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z"/>',
   gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   palette: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.8 0-1 .8-1.6 1.8-1.6h2.2a3.8 3.8 0 0 0 3.8-3.8c0-4-3.8-7.1-8.5-7.1z"/><circle cx="7.8" cy="11.2" r=".6"/><circle cx="10.4" cy="7.6" r=".6"/><circle cx="14.8" cy="7.8" r=".6"/>',
@@ -103,6 +105,7 @@ const H = {
   settings(m) {
     S.settings = m.s; S.backdrop = m.backdrop; S.shieldReady = m.shield; S.modsDir = m.modsDir;
     applyLook();
+    renderExt();
     if (!document.activeElement?.closest('#settings, #side')) renderSettings();
     renderTiles();
   },
@@ -123,7 +126,7 @@ const H = {
   },
   focus() { addr.focus(); addr.select(); },
   // A link from another app is about to open: get everything off the page.
-  external() { hideMenu(); closeVol(); if (settingsOpen()) closeSettings(); else closeOverlay(false); },
+  external() { hideMenu(); closeVol(); closeExt(); if (settingsOpen()) closeSettings(); else closeOverlay(false); },
   defaultBrowser(m) {
     S.defaultBrowser = m;
     if (settingsOpen()) renderSettings();
@@ -151,7 +154,7 @@ const H = {
     if (!m.img) { S.previews.delete(m.id); renderWake(cur()); return; }
     shrinkPreview(m.img).then((small) => { S.previews.set(m.id, small); renderWake(cur()); });
   },
-  pageDown() { if (S.panel) closePanel(); closeVol(); },
+  pageDown() { if (S.panel) closePanel(); closeVol(); closeExt(); },
   shieldInfo(m) {
     if (m.id !== S.active) return;
     S.shieldInfo = m;
@@ -351,7 +354,7 @@ function renderBar() {
   const kind = !t || !t.url ? 'search' : t.url.startsWith('https:') ? 'lock' : t.url.startsWith('http:') ? 'warn' : 'globe';
   if (lock._k !== kind) { lock._k = kind; lock.innerHTML = icon(kind); lock.className = kind === 'warn' ? 'warn' : ''; }
   lock.title = kind === 'lock' ? 'Secure connection' : kind === 'warn' ? 'Not secure: this site does not use HTTPS' : '';
-  $('#star').style.display = t && t.url ? '' : 'none';
+  $('#star').style.display = t && t.url && !t.private ? '' : 'none';
   $('#star').classList.toggle('on', !!S.star);
   $('#win [data-a="max"]').innerHTML = S.max ? WIN.restore : WIN.max;
   $('#win [data-a="max"]').title = S.max ? 'Restore' : 'Maximize';
@@ -360,7 +363,143 @@ function renderBar() {
   document.body.classList.toggle('waking', waking);
   if (waking) renderWake(t);
   renderShield();
+  renderExt();
 }
+// The translator and currency converter: dim when switched off, lit while at work on
+// the page you're on.
+function renderExt() {
+  const s = S.settings; if (!s) return;
+  const t = cur(); const state = (s.translate && t?.translation) || '';
+  const lang = LANGS.find(([c]) => c === s.translate_to)?.[1] || 'English';
+  const tr = $('#tr');
+  tr.classList.toggle('used', state === 'done' || state === 'busy');
+  tr.classList.toggle('busy', state === 'busy');
+  tr.title = !s.translate ? 'Translator is off'
+    : state === 'busy' ? 'Translating this page…'
+    : state === 'done' ? `Translated into ${lang}`
+    : state === 'idle' ? `Translate this page into ${lang}`
+    : state === 'failed' ? 'Translation failed'
+    : state === 'same' ? `This page is already in ${lang}`
+    : 'Translator is on. Open a page in another language';
+  const n = (s.currency && t?.prices) || 0;
+  const money = $('#money');
+  money.classList.toggle('used', n > 0);
+  // Only on pages with prices; also while switched off here, to switch it back on.
+  const siteOff = !!t?.url && s.currency_off.includes(hostOf(t.url));
+  money.hidden = S.ext !== 'money' && !(s.currency && t?.url && (t.found > 0 || t.pricesPaused || siteOff));
+  money.classList.toggle('off', !s.currency || s.currency_off.includes(hostOf(t?.url || '')));
+  tr.classList.toggle('off', !s.translate || s.translate_off.includes(hostOf(t?.url || '')));
+  $('#money-n').textContent = n > 99 ? '99+' : n || '';
+  money.title = !s.currency ? 'Currency converter is off'
+    : n ? `${n} ${n === 1 ? 'price' : 'prices'} on this page shown in ${s.currency_to} too`
+    : t?.found ? `Prices on this page are already in ${s.currency_to}` : `Currency converter (${s.currency_to})`;
+  if (S.ext) renderExtPop();
+}
+$('#tr').insertAdjacentHTML('afterbegin', icon('translate'));
+$('#money').insertAdjacentHTML('afterbegin', icon('money'));
+$('#tr').onclick = () => toggleExt('tr');
+$('#money').onclick = () => toggleExt('money');
+
+// The small menu under each button. Like the volume mixer, it leaves the page live
+// around it, so you watch your choices take effect. Everything but "this page" is saved.
+const extPop = $('#ext-pop');
+const extRow = (label, hint, key, on) => `<label class="set"><div class="lbl"><b>${esc(label)}</b>${hint ? `<small>${esc(hint)}</small>` : ''}</div>` +
+  `<span class="switch"><input type="checkbox" data-x="${key}" ${on ? 'checked' : ''}><i></i></span></label>`;
+const extSelect = (label, key, opts, value) => `<label class="set"><div class="lbl"><b>${esc(label)}</b></div><select class="field" data-x="${key}">` +
+  opts.map(([v, l]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${esc(l)}</option>`).join('') + '</select></label>';
+function renderExtPop() {
+  const s = S.settings; const t = cur();
+  if (!s || t?.id !== extPop._tab) { closeExt(); return; }
+  // Don't rebuild a list while it's open.
+  if (extPop.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
+  const host = /^https?:/i.test(t.url) ? hostOf(t.url) : '';
+  const money = S.ext === 'money';
+  const on = money ? s.currency : s.translate;
+  const siteOn = !(money ? s.currency_off : s.translate_off).includes(host);
+  const title = money ? 'Currency converter' : 'Translator';
+  let status; let body = '';
+  if (money) {
+    const n = t.prices || 0;
+    status = !on ? 'Off' : !siteOn ? `Off on ${host}` : t.pricesPaused ? 'Off for this page' : !t.url ? 'Open a website with prices'
+      : n ? `${n} ${n === 1 ? 'price' : 'prices'} converted on this page` : t.found ? `Prices here are already in ${s.currency_to}` : 'No prices on this page';
+    if (on) {
+      body += extSelect('Convert to', 'currency_to', MONEY, s.currency_to);
+      if (t.url && siteOn) body += extRow('On this page', 'Just now: back on when the page reloads', 'page', !t.pricesPaused);
+    }
+  } else {
+    const state = t.translation;
+    const lang = LANGS.find(([c]) => c === s.translate_to)?.[1] || 'English';
+    status = !on ? 'Off' : !siteOn ? `Off on ${host}` : state === 'busy' ? 'Translating…' : state === 'done' ? `Translated into ${lang}`
+      : state === 'failed' ? 'Translation failed' : state === 'same' ? `This page is already in ${lang}` : state === 'idle' ? 'Ready to translate this page'
+      : 'Open a page in another language';
+    if (on) {
+      if (siteOn && ['idle', 'busy', 'done', 'failed'].includes(state)) {
+        const shown = state === 'done' || state === 'busy';
+        body += `<button class="btn primary wide" data-x="run">${shown ? 'Show original' : state === 'failed' ? 'Try again' : 'Translate this page'}</button>`;
+      }
+      body += extSelect('Translate into', 'translate_to', LANGS, s.translate_to);
+      body += extRow('Translate automatically', 'Sends every foreign page to Google', 'translate_auto', s.translate_auto);
+    }
+  }
+  if (on && host) body += extRow(`On ${host}`, 'Remembered for this site', 'site', siteOn);
+  if (!on && !money) status = 'Off. Text you translate goes to Google';
+  const html = `<div class="head">${icon(money ? 'money' : 'translate')}<div class="txt"><b>${title}</b><small>${esc(status)}</small></div>` +
+    `<span class="switch" title="Turn ${on ? 'off' : 'on'}"><input type="checkbox" data-x="${money ? 'currency' : 'translate'}" aria-label="${title}" ${on ? 'checked' : ''}><i></i></span></div>${body}`;
+  if (extPop._html !== html) { extPop._html = html; extPop.innerHTML = html; }
+  placeExt();
+}
+function placeExt() {
+  const r = $(S.ext === 'money' ? '#money' : '#tr').getBoundingClientRect();
+  extPop.style.top = r.bottom + 8 + 'px';
+  extPop.style.left = Math.max(8, Math.min(r.right - 300 + 6, innerWidth - 308)) + 'px';
+  // The page is a native view above the toolbar: cut the popup's shape out of it.
+  const hole = [extPop.offsetLeft, extPop.offsetTop, extPop.offsetWidth, extPop.offsetHeight, parseFloat(getComputedStyle(extPop).borderTopLeftRadius) || 0];
+  if (extPop._hole !== hole.join()) { extPop._hole = hole.join(); send({ t: 'hole', r: hole }); }
+}
+function toggleExt(which) {
+  if (S.ext === which) { closeExt(true); return; }
+  if (settingsOpen()) return;
+  if (S.overlay === 'omni-open') box.blur();
+  if (S.overlay === 'bm-open') closeBmMenus();
+  if (S.overlay) closeOverlay(false);
+  closeVol(); closeExt();
+  S.ext = which;
+  extPop._tab = S.active; extPop._hole = ''; extPop._html = '';
+  document.body.classList.add('ext-open');
+  renderExtPop();
+}
+function closeExt(focusPage) {
+  if (!S.ext) return;
+  S.ext = null;
+  document.body.classList.remove('ext-open');
+  send({ t: 'hole', r: null });
+  renderExt(); // the converter's button may have only been there for its menu
+  if (focusPage) send({ t: 'focusPage' });
+}
+extPop.addEventListener('click', (e) => { if (e.target.closest('[data-x="run"]')) send({ t: 'translate' }); });
+extPop.addEventListener('change', (e) => {
+  const key = e.target.dataset.x; if (!key) return;
+  const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  e.target.blur();
+  if (key === 'page') { send({ t: 'pricesPause', on: !value }); return; }
+  if (key === 'site') {
+    const list = S.ext === 'money' ? 'currency_off' : 'translate_off';
+    const host = hostOf(cur().url);
+    const rest = S.settings[list].filter((h) => h !== host);
+    setSetting(list, value ? rest : [...rest, host]);
+  } else {
+    // A new language for a translated page: translate it again.
+    const again = key === 'translate_to' && cur()?.translation === 'done' && !S.settings.translate_auto;
+    setSetting(key, value);
+    if (again) setTimeout(() => send({ t: 'translate' }), 50);
+  }
+  renderExt();
+});
+addEventListener('mousedown', (e) => {
+  if (S.ext && !extPop.contains(e.target) && !e.target.closest('#tr, #money')) closeExt();
+}, true);
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.ext) { e.preventDefault(); closeExt(true); } });
+addEventListener('resize', () => S.ext && placeExt());
 function renderShield() {
   if (S.overlay === 'shield-open' && pop._tab !== S.active) closeShield(false);
   if (S.panel === 'trackers') {
@@ -384,7 +523,7 @@ $('#newtab').oncontextmenu = (e) => {
   e.preventDefault();
   showMenu(e.clientX, e.clientY, [
     { icon: 'plus', label: 'New tab', run: () => send({ t: 'key', k: 'ctrl+t' }) },
-    { icon: 'mask', label: 'New private tab', run: () => send({ t: 'newPrivate' }) },
+    { icon: 'mask', label: 'New private window', run: () => send({ t: 'newPrivate' }) },
   ]);
 };
 $('#back').onclick = () => send({ t: 'nav', a: 'back' });
@@ -645,6 +784,7 @@ const sugg = $('#sugg');
 // the live page for a blurred snapshot, since the page is a native view on top of us.
 function openOverlay(cls = 'omni-open') {
   closeVol();
+  closeExt();
   if (S.overlay) return;
   S.overlay = cls;
   document.body.classList.add(cls);
@@ -772,7 +912,9 @@ function renderStart() {
     if (document.activeElement === startQ) startQ.blur();
   }
   document.body.classList.toggle('blank', blank);
-  document.body.classList.toggle('private', !!(t && t.private));
+  const priv = !!(t && t.private);
+  document.body.classList.toggle('private', priv);
+  if (priv && S.overlay === 'acct-open') closeAcct(false);
   if (blank && !S.blank) send({ t: 'list', kind: 'top' });
   if (blank && !S.blankInit) { S.blankInit = true; send({ t: 'list', kind: 'top' }); }
   S.blank = blank;
@@ -1053,7 +1195,8 @@ function loadFavs(root) {
 
 function syncBar() {
   const mode = S.settings?.bookmarks_bar || 'always';
-  const on = mode === 'always' || (mode === 'start' && S.blank);
+  // A private tab shows nothing of yours.
+  const on = !cur()?.private && (mode === 'always' || (mode === 'start' && S.blank));
   if (document.body.classList.contains('bm-on') === on) return;
   document.body.classList.toggle('bm-on', on);
   if (on) renderBmBar(); else closeBmMenus();
@@ -1603,7 +1746,7 @@ const SECTIONS = [
       { k: 'perm_notifications', label: 'Notifications', type: 'select', opts: PERM, kw: 'permission push' },
     ]],
     ['Private browsing', [
-      { type: 'buttons', items: [['newPrivate', 'mask', 'New private tab  (Ctrl+Shift+N)']] },
+      { type: 'buttons', items: [['newPrivate', 'mask', 'New private window  (Ctrl+Shift+N)']] },
       { k: 'always_private', label: 'Always open private tabs', desc: 'New tabs keep no history and their cookies go when the last private tab closes. Sites you\'re signed in to will ask you to sign in again', type: 'toggle', kw: 'incognito inprivate' },
     ]],
     ['Delete when Lurt closes', [
@@ -1840,7 +1983,7 @@ function renderTrackers() {
   const body = $('#side-body'); const y = body.scrollTop;
   body.innerHTML = h; body.scrollTop = y;
 }
-const KEYS = [['New tab', 'Ctrl T'], ['New private tab', 'Ctrl Shift N'], ['Close tab', 'Ctrl W'], ['Reopen closed tab', 'Ctrl Shift T'], ['Address bar', 'Ctrl L'],
+const KEYS = [['New tab', 'Ctrl T'], ['New private window', 'Ctrl Shift N'], ['Close tab', 'Ctrl W'], ['Reopen closed tab', 'Ctrl Shift T'], ['Address bar', 'Ctrl L'],
   ['Next tab', 'Ctrl Tab'], ['Bookmark page', 'Ctrl D'], ['History', 'Ctrl H'], ['Bookmarks bar', 'Ctrl Shift B'], ['All bookmarks', 'Ctrl Shift O'], ['Downloads', 'Ctrl J'], ['Settings', 'Ctrl ,'], ['Reload', 'F5'], ['Zoom in or out', 'Ctrl Scroll'], ['Reset zoom', 'Ctrl 0']];
 function field(it, s) {
   const label = `<div class="lbl"><b>${esc(it.label)}</b>${it.desc ? `<small>${esc(val(it.desc))}</small>` : ''}</div>`;
@@ -2284,12 +2427,12 @@ function renderAcctPop() {
       `<div class="acts">` +
       `<button data-ga="choose">${icon('users')}Switch account</button>` +
       `<button data-ga="add">${icon('plus')}Add another account</button>` +
-      `<button data-ga="private">${icon('mask')}New private tab</button>` +
+      `<button data-ga="private">${icon('mask')}New private window</button>` +
       `<button data-ga="settings">${icon('gear')}Account & data in Settings</button>` +
       `<button data-ga="out" class="danger">${icon('logout')}Sign out of Google</button></div>`
     : `<div class="me">${avatar(null, 64)}<b>Not signed in</b><small>Sign in to Google to use Gmail, YouTube and other Google sites signed in, and see your account here.</small>` +
       `<button class="btn primary" data-ga="signIn">Sign in to Google</button></div>` +
-      `<div class="acts"><button data-ga="private">${icon('mask')}New private tab</button>` +
+      `<div class="acts"><button data-ga="private">${icon('mask')}New private window</button>` +
       `<button data-ga="settings">${icon('gear')}Account & data in Settings</button></div>`;
 }
 function placeAcct() {
@@ -2556,6 +2699,7 @@ function openVol() {
   if (S.overlay === 'omni-open') box.blur();
   if (S.overlay === 'bm-open') closeBmMenus();
   if (S.overlay) closeOverlay(false);
+  closeExt();
   volPop._key = ''; volPop._tab = S.active; volPop._hole = '';
   S.volOpen = true;
   document.body.classList.add('vol-open');

@@ -4,7 +4,8 @@
   if (window.__lurtTr || !window.ipc) return;
   const target = cfg.to.split('-')[0];
   const lang = (document.documentElement.lang || '').toLowerCase().split(/[-_]/)[0];
-  if (lang === target) return;
+  const tell = (s) => window.ipc.postMessage(JSON.stringify({ t: 'trState', s }));
+  if (lang === target) { tell('same'); return; }
 
   const SKIP = 'script,style,textarea,input,code,pre,noscript,svg,[translate="no"],.notranslate,[contenteditable]:not([contenteditable="false"]),#lurt-translate';
   const original = new Map(); // text node -> what it said
@@ -33,7 +34,7 @@
   pill.append(go, hide);
   root.append(style, pill);
   const label = (t) => { go.textContent = t; };
-  const idle = () => label(on ? 'Show original' : `Translate to ${cfg.name}`);
+  const idle = () => { label(on ? 'Show original' : `Translate to ${cfg.name}`); tell(on ? 'done' : 'idle'); };
 
   const wanted = (n) => {
     const el = n.parentElement;
@@ -68,7 +69,7 @@
       waiting.set(id, nodes);
       window.ipc.postMessage(JSON.stringify({ t: 'tr', id, q }));
     }
-    if (on && waiting.size) label('Translating…');
+    if (on && waiting.size) { label('Translating…'); tell('busy'); }
     else if (on) idle();
   };
 
@@ -83,7 +84,7 @@
     observer.observe(document.body, { subtree: true, childList: true });
     pump();
   };
-  const stop = () => {
+  const restore = () => {
     on = false;
     observer.disconnect();
     for (const [n, was] of original) n.nodeValue = was;
@@ -91,19 +92,24 @@
     waiting.clear();
     queue = [];
     sent = 0;
-    idle();
   };
+  const stop = () => { restore(); idle(); };
 
   Object.defineProperty(window, '__lurtTr', {
+    configurable: true,
     value: {
+      // The toolbar menu.
+      toggle() { if (on) stop(); else start(); },
+      // Switched off or set differently: leave the page as it was.
+      off() { restore(); host.remove(); delete window.__lurtTr; },
       reply(id, list) {
         const nodes = waiting.get(id);
         if (!nodes) return;
         waiting.delete(id);
-        if (!list) { stop(); label('Translation failed. Try again'); return; }
+        if (!list) { stop(); label('Translation failed. Try again'); tell('failed'); return; }
         // Pages that don't say their language: stop if it turns out to be yours.
         const mine = list.filter((x) => x[1] && x[1].split('-')[0] === target).length;
-        if (!lang && sent < 6000 && mine > list.length * 0.8) { stop(); host.remove(); return; }
+        if (!lang && sent < 6000 && mine > list.length * 0.8) { stop(); host.remove(); tell('same'); return; }
         nodes.forEach((n, i) => {
           const was = original.get(n);
           // Leave what the page changed meanwhile.

@@ -5,17 +5,23 @@ All notable changes to Lurt are listed here, newest first.
 ## [Unreleased]
 
 ### Added
+### Changed
+### Fixed
+
+## [0.8.12] - 2026-11-29
+
+### Added
 
 - Drag a tab out of the strip to give it its own window, or drop it on another window's strip to move it there. The page keeps running as it was. A preview follows the pointer and says where the tab will land.
 - **Settings → Extensions**: a YouTube ad blocker (on), a currency converter (off) and a page translator (off).
-- **New private tab** in the account menu.
+- **New private window** in the account menu.
+- Translator and currency converter buttons beside the shield: faded when off, lit while working on the page, with the number of converted prices. The converter's button shows only on pages with prices. Each opens a small menu: translate or show the original, pick the language or currency, switch off for this page or this site, or altogether. Choices are saved.
 
 ### Changed
 
 - With several windows open, closing one closes only that window. After a crash or shutdown, the tabs of all windows come back in one window.
 - Dragging a window's only tab moves the window.
-
-### Fixed
+- Private browsing opens in its own window, with none of your normal windows' tabs. It is grey and shows nothing of yours: no Google account, bookmarks bar, favourites, bookmark star or suggestions from your history.
 
 ## [0.8.11] - 2026-11-29
 

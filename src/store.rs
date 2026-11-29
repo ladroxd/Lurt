@@ -103,6 +103,9 @@ pub struct Settings {
     pub translate_to: String,
     /// Translate foreign pages without waiting for the button.
     pub translate_auto: bool,
+    /// Sites (hosts) the converter and the translator leave alone.
+    pub currency_off: Vec<String>,
+    pub translate_off: Vec<String>,
 }
 
 /// What to do with downloads of one file type.
@@ -201,6 +204,8 @@ impl Default for Settings {
             translate: false,
             translate_to: "en".into(),
             translate_auto: false,
+            currency_off: Vec::new(),
+            translate_off: Vec::new(),
         }
     }
 }

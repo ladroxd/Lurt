@@ -2,7 +2,6 @@
 // Lurt supplies the settings and the day's exchange rates; nothing leaves the page.
 ((cfg) => {
   if (window.__lurtMoney) return;
-  Object.defineProperty(window, '__lurtMoney', { value: 1 });
   const { to, rates } = cfg;
   const tld = location.hostname.split('.').pop();
 
@@ -42,28 +41,47 @@
     return format.format((n / rates[from]) * rates[to]);
   };
 
+  // Tell Lurt how many prices are converted, for the toolbar button.
+  const converted = new Map(); // text node or added note -> prices in it, and its text before and after
+  let told = '0 0';
+  const report = () => {
+    let n = 0;
+    let found = 0;
+    for (const [node, c] of converted) {
+      if (node.isConnected) { n += c.count; found += c.found; }
+      else converted.delete(node);
+    }
+    if (`${n} ${found}` !== told) { told = `${n} ${found}`; window.ipc?.postMessage(JSON.stringify({ t: 'money', n, found })); }
+  };
+
   const SKIP = 'script,style,textarea,input,select,code,pre,noscript,svg,[contenteditable]:not([contenteditable="false"]),[data-lurt-money],.a-price';
   const note = (el, text) => {
     const s = document.createElement('span');
     s.dataset.lurtMoney = '';
     s.textContent = ` (≈ ${text})`;
     el.appendChild(s);
+    converted.set(s, { count: 1, found: 1 });
   };
   const done = new WeakMap();
   const text = (node) => {
     const el = node.parentElement;
     const was = node.nodeValue;
     if (!el || done.get(node) === was || was.length > 4000 || was.includes('≈') || el.closest(SKIP)) return;
-    const now = was.replace(PRICE, (...m) => { const c = convert(m); return c ? `${m[0]} (≈ ${c})` : m[0]; });
+    let count = 0;
+    let found = 0;
+    const now = was.replace(PRICE, (...m) => { found++; const c = convert(m); if (!c) return m[0]; count++; return `${m[0]} (≈ ${c})`; });
     done.set(node, now);
-    if (now !== was) { node.nodeValue = now; return; }
+    if (found) converted.set(node, count ? { count, found, was, now } : { count, found });
+    if (count) { node.nodeValue = now; return; }
     // A price split over several elements: "<b>€</b><span>12</span>".
     if (!Object.hasOwn(SYMBOLS, was.trim())) return;
     const box = el.childElementCount ? el : el.parentElement;
     if (!box || box.querySelector('[data-lurt-money]') || box.textContent.length > 24) return;
     const m = box.textContent.match(WHOLE);
-    const c = m && convert(m);
+    if (!m) return;
+    const c = convert(m);
     if (c) note(box, c);
+    else converted.set(box, { count: 0, found: 1 });
   };
   const scan = (root) => {
     if (root.nodeType === 3) { text(root); return; }
@@ -74,8 +92,10 @@
     for (const p of shops) {
       if (p.querySelector('[data-lurt-money]')) continue;
       const m = p.querySelector('.a-offscreen')?.textContent.match(WHOLE);
-      const c = m && convert(m);
+      if (!m) continue;
+      const c = convert(m);
       if (c) note(p, c);
+      else converted.set(p, { count: 0, found: 1 });
     }
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const nodes = [];
@@ -86,12 +106,28 @@
   // Pages fill in prices as you go.
   let queue = new Set();
   let timer = 0;
-  new MutationObserver((changes) => {
+  const observer = new MutationObserver((changes) => {
     for (const c of changes) {
       if (c.type === 'characterData') queue.add(c.target);
       else c.addedNodes.forEach((n) => queue.add(n));
     }
-    if (!timer) timer = setTimeout(() => { const q = queue; queue = new Set(); timer = 0; q.forEach((n) => n.isConnected && scan(n)); }, 400);
-  }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    if (!timer) timer = setTimeout(() => { const q = queue; queue = new Set(); timer = 0; q.forEach((n) => n.isConnected && scan(n)); report(); }, 400);
+  });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  Object.defineProperty(window, '__lurtMoney', {
+    configurable: true,
+    value: {
+      // Put the page's own prices back.
+      off() {
+        observer.disconnect();
+        clearTimeout(timer);
+        for (const [node, { was, now }] of converted) if (now && node.nodeValue === now) node.nodeValue = was;
+        converted.clear();
+        document.querySelectorAll('[data-lurt-money]').forEach((x) => x.remove());
+        delete window.__lurtMoney;
+      },
+    },
+  });
   scan(document.body);
+  report();
 })(__CFG__);

@@ -122,6 +122,8 @@ struct Insets {
 struct Win {
     /// Which window a UI message comes from; also the order windows were opened in.
     serial: u32,
+    /// A private window: every tab in it is private, and it holds nothing from the others.
+    private: bool,
     tabs: Vec<Tab>,
     active: u32,
     chrome: WebView,
@@ -144,6 +146,7 @@ impl Win {
     fn new(serial: u32, window: Window, chrome: WebView) -> Self {
         Self {
             serial,
+            private: false,
             tabs: Vec::new(),
             active: 0,
             chrome,
@@ -173,6 +176,8 @@ struct App {
     front: u32,
     /// A tab dragged out of the strip, waiting for the event loop to move it.
     detach: Option<u32>,
+    /// A window to open once the event loop can: (private, address or "" for a new tab).
+    pending_window: Option<(bool, String)>,
     ctx: WebContext,
     proxy: EventLoopProxy<Ev>,
     store: Store,
@@ -315,6 +320,7 @@ fn main() {
         next_serial: 2,
         front: 1,
         detach: None,
+        pending_window: None,
         ctx,
         proxy,
         store,
@@ -378,6 +384,9 @@ fn main() {
         }
         if let Some(id) = app.detach.take() {
             app.move_tab(id, target);
+        }
+        if let Some((private, url)) = app.pending_window.take() {
+            app.new_window(private, url, target);
         }
         if app.w.ui_ready && app.account_at.is_some_and(|t| t <= Instant::now()) {
             app.account_at = None;
@@ -554,6 +563,11 @@ impl App {
 
     /// Close the current window, tabs and all. There must be another one.
     fn close_window(&mut self) {
+        // The last normal window's tabs are what comes back next time.
+        let last_normal = !self.w.private && self.others.iter().all(|w| w.private);
+        if last_normal {
+            self.save_session();
+        }
         let Some(next) = self.others.pop() else { return };
         let old = std::mem::replace(&mut self.w, next);
         for t in &old.tabs {
@@ -581,9 +595,9 @@ impl App {
     }
 
     /// A new window the size of the current one, under the mouse. Its UI isn't ready yet.
-    fn open_window(&mut self, target: &EventLoopWindowTarget<Ev>) -> Option<Win> {
+    fn open_window(&mut self, at: tao::dpi::PhysicalPosition<i32>, target: &EventLoopWindowTarget<Ev>) -> Option<Win> {
         let size = self.w.zoom.map_or_else(|| self.w.window.inner_size(), |z| z.1);
-        let window = window_builder().with_inner_size(size).with_position(self.drop_point()).build(target).ok()?;
+        let window = window_builder().with_inner_size(size).with_position(at).build(target).ok()?;
         glass::set_icon(&window);
         glass::apply(&window, &self.settings.backdrop, is_dark(&self.settings.theme));
         glass::set_window_opacity(&window, self.settings.window_opacity);
@@ -598,6 +612,9 @@ impl App {
         let (cx, cy) = glass::cursor();
         let under = glass::window_at(cx, cy);
         self.others.iter().position(|w| {
+            if w.private != self.w.private {
+                return false;
+            }
             let top = w.window.outer_position().unwrap_or_default().y;
             w.window.hwnd() as isize == under && f64::from(cy - top) < w.insets.t * w.window.scale_factor()
         })
@@ -621,6 +638,26 @@ impl App {
         ghost::show(at.x, at.y, self.w.window.scale_factor(), is_dark(&self.settings.theme), title, caption);
     }
 
+    /// Open a window with one tab, a little down and right of the current one.
+    fn new_window(&mut self, private: bool, url: String, target: &EventLoopWindowTarget<Ev>) {
+        let pos = self.w.window.outer_position().unwrap_or_default();
+        let step = (32.0 * self.w.window.scale_factor()) as i32;
+        let Some(mut w) = self.open_window(tao::dpi::PhysicalPosition::new(pos.x + step, pos.y + step), target) else {
+            self.toast("Couldn't open a new window");
+            return;
+        };
+        w.private = private;
+        let mut tab = Tab::new(self.next_id, url, String::new());
+        tab.private = private || self.settings.always_private;
+        self.next_id += 1;
+        // Shown once the window's UI reports in.
+        w.active = tab.id;
+        w.tabs.push(tab);
+        self.others.push(std::mem::replace(&mut self.w, w));
+        self.front = self.w.serial;
+        self.layout();
+    }
+
     /// A tab was dragged out of its strip and dropped: move it to the window whose strip
     /// it landed on, or else to a window of its own. The page moves as it is.
     fn move_tab(&mut self, id: u32, target: &EventLoopWindowTarget<Ev>) {
@@ -639,10 +676,12 @@ impl App {
                 return;
             }
             None => {
-                let Some(w) = self.open_window(target) else {
+                let at = self.drop_point();
+                let Some(mut w) = self.open_window(at, target) else {
                     self.toast("Couldn't open a new window");
                     return;
                 };
+                w.private = self.w.private;
                 self.others.push(w);
                 self.others.len() - 1
             }
@@ -717,6 +756,7 @@ impl App {
                     "asleep": t.view.is_none() && !t.url.is_empty(),
                     "shown": t.view.is_some() && t.shown,
                     "private": t.private, "editing": t.editing,
+                    "prices": t.prices, "found": t.found, "pricesPaused": t.prices_paused, "translation": t.translation,
                     "audible": t.audible && t.view.is_some(), "muted": t.muted, "volume": t.volume,
                 })
             })
@@ -889,7 +929,8 @@ impl App {
     }
 
     fn save_session(&self) {
-        if bench() {
+        // With only private windows left, keep what was saved before.
+        if bench() || (self.w.private && self.others.iter().all(|w| w.private)) {
             return;
         }
         // All windows, oldest first; they come back as one window.
@@ -945,6 +986,10 @@ impl App {
         t.loading = t.view.is_some();
         t.blocked = 0;
         t.blocked_log.clear();
+        t.prices = 0;
+        t.found = 0;
+        t.prices_paused = false;
+        t.translation = "";
         t.shown = false;
         t.reveal_by = t.view.is_some().then(|| Instant::now() + Duration::from_millis(2500));
         t.audible = false;
@@ -991,7 +1036,7 @@ impl App {
     }
 
     fn new_tab(&mut self, url: Option<String>, next_to_active: bool) -> u32 {
-        self.open_tab(url, next_to_active, self.settings.always_private)
+        self.open_tab(url, next_to_active, self.settings.always_private || self.w.private)
     }
 
     fn open_tab(&mut self, url: Option<String>, next_to_active: bool, private: bool) -> u32 {
@@ -1010,6 +1055,7 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         tab.id = id;
+        tab.private |= self.w.private;
         let pos = if next_to_active {
             self.w.tabs.iter().position(|t| t.id == self.w.active).map_or(self.w.tabs.len(), |i| i + 1)
         } else {
@@ -1206,6 +1252,10 @@ impl App {
             t.reveal_by = None;
             t.audible = false;
             t.url.clear();
+            t.prices = 0;
+            t.found = 0;
+            t.prices_paused = false;
+            t.translation = "";
             t.title.clear();
             t.fav.clear();
             t.loading = false;
@@ -1408,11 +1458,7 @@ impl App {
                 }
             }
         }
-        let rescript = old.gpc != s.gpc
-            || old.fingerprint != s.fingerprint
-            || old.yt_adblock != s.yt_adblock
-            || (old.currency, &old.currency_to) != (s.currency, &s.currency_to)
-            || (old.translate, &old.translate_to, old.translate_auto) != (s.translate, &s.translate_to, s.translate_auto);
+        let rescript = old.gpc != s.gpc || old.fingerprint != s.fingerprint || old.yt_adblock != s.yt_adblock;
         if old.save_passwords != s.save_passwords || old.autofill != s.autofill {
             for t in &self.w.tabs {
                 if let Some(v) = &t.view {
@@ -1426,6 +1472,7 @@ impl App {
         if rescript {
             self.reload_views();
         }
+        self.update_extensions(old);
     }
 
     /// The download folder you chose, or the Windows Downloads folder.
@@ -1505,9 +1552,59 @@ impl App {
     fn run_extensions(&self, id: u32) {
         let Some(t) = self.tab(id).filter(|t| !t.editing) else { return };
         let Some(view) = &t.view else { return };
-        let js = extensions::page_scripts(&self.settings, self.rates.as_deref(), t.private);
+        let host = util::host_of(&t.url);
+        let js = extensions::page_scripts(&self.settings, self.rates.as_deref(), &host, t.private, t.prices_paused);
         if !js.is_empty() {
             let _ = view.evaluate_script(&js);
+        }
+    }
+
+    /// Apply changed extension settings to the open pages as they are, without reloading:
+    /// take the old work off the pages it changes for, then run the extensions again.
+    fn update_extensions(&mut self, old: &Settings) {
+        let new = &self.settings;
+        let money = |s: &Settings, h: &str| (extensions::converts(s, h), s.currency_to.clone());
+        let words = |s: &Settings, h: &str| (extensions::translates_on(s, h), s.translate_to.clone(), s.translate_auto);
+        let changed: Vec<(u32, bool, bool)> = self
+            .w
+            .tabs
+            .iter()
+            .filter(|t| t.view.is_some())
+            .map(|t| {
+                let host = util::host_of(&t.url);
+                (t.id, money(old, &host) != money(new, &host), words(old, &host) != words(new, &host))
+            })
+            .filter(|c| c.1 || c.2)
+            .collect();
+        for (id, money, words) in changed {
+            self.redo_extensions(id, money, words);
+        }
+    }
+
+    /// Take the converter's and/or translator's work off a page, then run them again as
+    /// they're set now.
+    fn redo_extensions(&mut self, id: u32, money: bool, words: bool) {
+        let auto = self.settings.translate_auto;
+        let Some(t) = self.tab_mut(id) else { return };
+        let Some(v) = &t.view else { return };
+        // The translator keeps the text it found, converted prices included. So it comes
+        // off first, and goes back on after the prices have changed.
+        let resume = money && !words && !auto && matches!(t.translation, "done" | "busy");
+        if words || money {
+            let _ = v.evaluate_script("window.__lurtTr&&__lurtTr.off()");
+            t.translation = "";
+        }
+        if money {
+            let _ = v.evaluate_script("window.__lurtMoney&&__lurtMoney.off()");
+            t.prices = 0;
+            t.found = 0;
+        }
+        if t.loading {
+            return;
+        }
+        self.run_extensions(id);
+        if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()).filter(|_| resume) {
+            let _ = v.evaluate_script("window.__lurtTr&&__lurtTr.toggle()");
         }
     }
 
@@ -1551,9 +1648,7 @@ impl App {
             "ctrl+t" => {
                 self.new_tab(None, false);
             }
-            "ctrl+shift+n" => {
-                self.open_tab(None, false, true);
-            }
+            "ctrl+shift+n" => self.pending_window = Some((true, String::new())),
             "ctrl+w" => self.close_tab(self.w.active),
             "ctrl+l" | "alt+d" | "f6" => self.focus_address(),
             "ctrl+tab" => self.cycle(1),
@@ -1569,7 +1664,8 @@ impl App {
             "ctrl+shift+o" => self.send(json!({ "t": "panel", "p": "bookmarks" })),
             "ctrl+comma" => self.send(json!({ "t": "panel", "p": "settings" })),
             "ctrl+j" => self.send(json!({ "t": "panel", "p": "downloads" })),
-            "ctrl+shift+t" => {
+            // Pages closed in normal windows stay out of private ones.
+            "ctrl+shift+t" if !self.w.private => {
                 if let Some(url) = self.closed.pop() {
                     self.new_tab(Some(url), false);
                 }
@@ -1632,6 +1728,10 @@ impl App {
                 if started {
                     t.blocked = 0;
                     t.blocked_log.clear();
+                    t.prices = 0;
+                    t.found = 0;
+                    t.prices_paused = false;
+                    t.translation = "";
                 } else if !util::is_internal(&url) && !t.private && !t.editing {
                     let title = t.title.clone();
                     self.store.add_visit(&url, &title);
@@ -1708,9 +1808,16 @@ impl App {
             }
             Ev::Cleared => self.exit_cleared = true,
             Ev::External(input) => {
+                // A link from another app never lands in a private window.
                 let front = self.front;
-                self.focus_where(|w| w.serial == front);
-                self.open_external(&input);
+                if self.focus_where(|w| w.serial == front && !w.private) || self.focus_where(|w| !w.private) {
+                    self.open_external(&input);
+                } else if input.is_empty() {
+                    glass::bring_forward(&self.w.window);
+                } else {
+                    let url = util::resolve_input(&input, &self.settings.search);
+                    self.pending_window = Some((false, url));
+                }
             }
             Ev::FoundIcon(host, url) => self.remember_icon(&host, &url),
             Ev::Rates(rates) => {
@@ -1963,6 +2070,22 @@ impl App {
                 self.translating += 1;
                 extensions::translate(id, request, texts, self.settings.translate_to.clone(), self.proxy.clone());
             }
+            // What the extensions are doing on the page, for their toolbar buttons.
+            "money" if self.settings.currency && !self.tab(id).is_some_and(|t| t.prices_paused) => {
+                let n = m["n"].as_u64().unwrap_or(0).min(9999) as u32;
+                let found = m["found"].as_u64().unwrap_or(0).min(9999) as u32;
+                if let Some(t) = self.tab_mut(id).filter(|t| (t.prices, t.found) != (n, found)) {
+                    (t.prices, t.found) = (n, found);
+                    self.push_state();
+                }
+            }
+            "trState" if self.settings.translate => {
+                let state = ["idle", "busy", "done", "failed", "same"].into_iter().find(|s| m["s"] == *s).unwrap_or("");
+                if let Some(t) = self.tab_mut(id).filter(|t| t.translation != state) {
+                    t.translation = state;
+                    self.push_state();
+                }
+            }
             "dom" => {
                 mark("page: DOM ready");
                 self.inject_page(id);
@@ -2159,6 +2282,20 @@ impl App {
             }
             "star" => self.toggle_star(),
             "shield" => self.toggle_shield_for_site(),
+            // Converted prices off or back on, for this page only.
+            "pricesPause" => {
+                let on = m["on"].as_bool().unwrap_or(false);
+                let Some(t) = self.tab_mut(id) else { return };
+                t.prices_paused = on;
+                self.redo_extensions(id, true, false);
+                self.push_state();
+            }
+            // The translate menu's button.
+            "translate" => {
+                if let Some(v) = self.active_view() {
+                    let _ = v.evaluate_script("window.__lurtTr&&__lurtTr.toggle&&__lurtTr.toggle()");
+                }
+            }
             "shieldInfo" => self.send_shield_info(),
             "winOpacity" => {
                 let v = m["v"].as_u64().unwrap_or(100).min(100) as u8;
@@ -2167,7 +2304,8 @@ impl App {
             "list" => self.send_list(&s("kind"), &s("q")),
             "suggest" => {
                 let q = s("q");
-                let items = self.store.suggest(&q);
+                let private = self.tab(self.w.active).is_some_and(|t| t.private);
+                let items = if private { Vec::new() } else { self.store.suggest(&q) };
                 self.send(json!({ "t": "suggest", "q": q, "items": items }));
             }
             "delHistory" => {
@@ -2383,9 +2521,7 @@ impl App {
                     let _ = proxy.send_event(Ev::FoundIcon(host, url));
                 });
             }
-            "newPrivate" => {
-                self.open_tab(None, false, true);
-            }
+            "newPrivate" => self.pending_window = Some((true, String::new())),
             "settings" => {
                 if let Ok(new) = serde_json::from_value::<Settings>(m["s"].clone()) {
                     self.apply_settings(new);

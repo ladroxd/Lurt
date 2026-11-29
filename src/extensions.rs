@@ -27,14 +27,24 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).build().into()
 }
 
+/// Whether the converter works on a site.
+pub fn converts(s: &Settings, host: &str) -> bool {
+    s.currency && !s.currency_off.iter().any(|h| h == host)
+}
+
+/// Whether the translator is offered on a site.
+pub fn translates_on(s: &Settings, host: &str) -> bool {
+    s.translate && !s.translate_off.iter().any(|h| h == host)
+}
+
 /// What to run on a page once it has loaded. `rates` is a JSON object of rates per US dollar.
-pub fn page_scripts(s: &Settings, rates: Option<&str>, private: bool) -> String {
+pub fn page_scripts(s: &Settings, rates: Option<&str>, host: &str, private: bool, prices_paused: bool) -> String {
     let mut js = String::new();
-    if let Some(rates) = rates.filter(|_| s.currency) {
+    if let Some(rates) = rates.filter(|_| converts(s, host) && !prices_paused) {
         let cfg = format!(r#"{{"to":{},"rates":{rates}}}"#, json!(s.currency_to));
         js.push_str(&include_str!("currency.js").replace("__CFG__", &cfg));
     }
-    if s.translate {
+    if translates_on(s, host) {
         let (code, name) = LANGS.iter().find(|(c, _)| *c == s.translate_to).unwrap_or(&LANGS[0]);
         // A private tab's text is only sent when you press the button.
         let cfg = json!({ "to": code, "name": name, "auto": s.translate_auto && !private });

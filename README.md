@@ -6,7 +6,7 @@
   <a href="https://github.com/ladroxd/Lurt/releases/latest/download/Lurt.exe"><img src="assets/readme/download.svg" width="300" alt="Download Lurt for Windows"></a>
 </p>
 <p align="center">
-  <img src="assets/readme/version.svg" alt="Version 0.8.11">
+  <img src="assets/readme/version.svg" alt="Version 0.8.12">
   <img src="assets/readme/windows.svg" alt="Windows 10 and 11">
   <img src="assets/readme/size.svg" alt="About 8 MB">
   <img src="assets/readme/rust.svg" alt="Made with Rust">
@@ -18,6 +18,9 @@ A light, fast browser for Windows, written in Rust, with a liquid-glass interfac
 - **Engine:** the WebView2 (Chromium) runtime that ships with Windows, so there is no bundled browser engine. `Lurt.exe` is about 8 MB.
 - **Window:** [tao](https://crates.io/crates/tao) + [wry](https://crates.io/crates/wry), borderless with a native blur/acrylic/mica backdrop.
 - **Tabs:** one WebView2 per awake tab, all sharing one engine process. New tabs and restored tabs cost nothing until you open them, and idle background tabs go to sleep.
+- **Windows:** drag a tab out of the strip to give it its own window, or onto another window to move it there.
+- **Extensions:** a YouTube ad blocker, a currency converter and a page translator (sends the translated text to Google), each switched on or off in Settings.
+- **Private windows:** separate from your normal tabs, grey, signed out, with your bookmarks, favourites and history suggestions hidden.
 - **Blocking:** Brave's [adblock-rust](https://crates.io/crates/adblock) engine (EasyList, EasyPrivacy, Peter Lowe's list) on every network request, plus cosmetic filtering and WebView2's built-in tracking prevention.
 
 ## Run
