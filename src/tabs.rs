@@ -101,8 +101,9 @@ pub fn engine_args(s: &crate::store::Settings) -> String {
     let mut a = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required");
     if s.share_processes {
         // Cross-site iframes stay in their page's renderer instead of a process each
-        // ("WebView2 Subframe: stripe.network" and so on): about half the memory.
-        a.push_str(" --disable-site-isolation-trials");
+        // ("WebView2 Subframe: stripe.network" and so on), which saves memory.
+        // Cloudflare's check keeps its own process: sharing one, it loads forever.
+        a.push_str(" --disable-site-isolation-trials --isolate-origins=https://challenges.cloudflare.com");
     }
     a
 }

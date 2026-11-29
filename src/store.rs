@@ -75,7 +75,7 @@ pub struct Settings {
     /// Unload background tabs after this many minutes. 0 = never.
     pub sleep_minutes: u32,
     /// Let cross-site iframes (ads, payment and video embeds) share their page's process
-    /// instead of one process each. About half the memory; applies after a restart.
+    /// instead of one process each. Less memory; applies after a restart.
     pub share_processes: bool,
     /// Extra CSS for the browser UI, edited in Settings.
     pub ui_css: String,

@@ -2,6 +2,10 @@
 
 What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.md).
 
+## Next
+
+- [ ] **Different profiles.** Start making separate browser profiles, each with its own cookies and sign-ins, history, bookmarks, passwords and settings, with a way to create, switch, rename and delete them.
+
 ## Release
 
 - [x] Push `main` up to the Google account button (4442139).

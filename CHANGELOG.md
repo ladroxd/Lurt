@@ -8,6 +8,12 @@ All notable changes to Lurt are listed here, newest first.
 ### Changed
 ### Fixed
 
+## [0.8.10] - 2026-11-29
+
+### Fixed
+
+- Cloudflare's "Performing security verification" page no longer loads forever on sites such as unmatched.gg. With "Fewer processes" on, Cloudflare's check now keeps its own process.
+
 ## [0.8.9] - 2026-11-27
 
 ### Added
