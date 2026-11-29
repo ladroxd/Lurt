@@ -122,6 +122,12 @@ const H = {
     snap.src = m.snap;
   },
   focus() { addr.focus(); addr.select(); },
+  // A link from another app is about to open: get everything off the page.
+  external() { hideMenu(); closeVol(); if (settingsOpen()) closeSettings(); else closeOverlay(false); },
+  defaultBrowser(m) {
+    S.defaultBrowser = m;
+    if (settingsOpen()) renderSettings();
+  },
   panel(m) { if (m.p === 'settings') openSettings(); else if (m.p === 'downloads') openDownloadsPage(); else togglePanel(m.p); },
   mods(m) { $('#mods-css').textContent = m.css || ''; },
   toast(m) { toast(m.text); },
@@ -1541,6 +1547,7 @@ const SECTIONS = [
     ]],
   ] },
   { id: 'browsing', icon: 'globe', title: 'Browsing', groups: [
+    ['Default browser', [{ type: 'defaultBrowser', label: 'Default browser', kw: 'set make windows links open with http html pdf viewer reader url webloc shortcut' }]],
     ['Search', [{ k: 'search', label: 'Search engine', desc: 'Used when you type words in the address bar', type: 'select', opts: Object.entries(ENGINES) }]],
     ['Startup', [
       { k: 'restore_session', label: 'Reopen last session\'s tabs', type: 'toggle' },
@@ -1628,9 +1635,12 @@ function openSettings(sec) {
   renderSetNav();
   renderSettings(true);
   if (S.setSec === 'data') send({ t: 'importSources' });
+  if (S.setSec === 'browsing') send({ t: 'defaultBrowser' });
   if (S.setSec === 'account') { send({ t: 'account' }); send({ t: 'dataInfo' }); }
 }
 function closeSettings() { if (settingsOpen()) closeOverlay(false); }
+// Back from Windows' Default apps page: check again.
+window.addEventListener('focus', () => { if (settingsOpen() && S.setSec === 'browsing') send({ t: 'defaultBrowser' }); });
 function renderSetNav() {
   const searching = !!$('#set-q').value.trim();
   $('#set-tabs').innerHTML = SECTIONS.map((s) =>
@@ -1944,6 +1954,18 @@ function field(it, s) {
       return `<div class="set"><div class="lbl"><b>Delete all browser data</b><small>History, bookmarks, passwords, cookies and sign-ins, settings and open tabs. ` +
         `${S.accounts.length ? "You'll be asked to sign out of Google first." : 'Lurt goes back to how it was on first launch.'}</small></div>` +
         `<button class="btn danger" data-wipe>${icon('trash')}Delete everything</button></div>`;
+    case 'defaultBrowser': {
+      const d = S.defaultBrowser;
+      if (!d) return `<div class="hint">Checking...</div>`;
+      const row = (on, yes, no, done, how) => `<div class="set"><div class="lbl"><b>${on ? yes : no}</b><small>${on ? done : how}</small></div>` +
+        (on ? '' : `<button class="btn primary" data-act="makeDefault">${icon('external')}Make default</button>`) + '</div>';
+      return row(d.isDefault, 'Lurt is your default browser', 'Lurt is not your default browser', 'Links from other apps open here.',
+        'Opens Windows settings: under Web browser, pick Lurt.') +
+        row(d.isPdf, 'Lurt is your PDF viewer', 'Lurt is not your PDF viewer', 'PDF files open here.',
+          'Opens Windows settings: choose default apps by file type, then pick Lurt for .pdf.') +
+        (d.registered && !d.packaged ? `<div class="set"><div class="lbl"><b>Listed in Windows</b><small>Lurt can be picked for links and web files. Removing it takes it off those lists.</small></div>` +
+          `<button class="btn danger" data-act="removeDefault">${icon('trash')}Remove</button></div>` : '');
+    }
     case 'profileSync':
       return `<div class="lbl"><small>Save your Lurt settings to a file and load them on another PC or after reinstalling. Syncing them to your Google account is coming: it needs Lurt to be registered with Google first.</small></div>` +
         `<div class="btns"><button class="btn" data-act="exportSettings">${icon('download')}Save settings to a file</button>` +

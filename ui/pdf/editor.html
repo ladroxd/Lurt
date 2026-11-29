@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src data: blob:">
+<title>Edit PDF</title>
+<link rel="stylesheet" href="editor.css">
+</head>
+<body class="tool-pen">
+<header id="bar">
+  <div class="group" id="tools">
+    <button data-tool="pen" class="on" title="Pen (P)"><svg viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/></svg></button>
+    <button data-tool="marker" title="Highlighter (H)"><svg viewBox="0 0 24 24"><path d="M8 14l8-9 4 4-9 8H8zM8 14l-3 4h5l1-1M4 21h16"/></svg></button>
+    <button data-tool="text" title="Text (T)"><svg viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9 19h6"/></svg></button>
+    <button data-tool="eraser" title="Eraser (E)"><svg viewBox="0 0 24 24"><path d="M8 19l-4-4L15 4l5 5-10 10zM9 10l5 5M8 19h12"/></svg></button>
+  </div>
+  <div class="group" id="colors"></div>
+  <div class="group" id="sizes">
+    <button data-size="0" title="Small"><i style="width:5px;height:5px"></i></button>
+    <button data-size="1" class="on" title="Medium"><i style="width:9px;height:9px"></i></button>
+    <button data-size="2" title="Large"><i style="width:14px;height:14px"></i></button>
+  </div>
+  <div class="group">
+    <button id="undo" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24"><path d="M9 6L4 11l5 5M4 11h10a6 6 0 010 12" transform="translate(0 -2)"/></svg></button>
+    <button id="redo" title="Redo (Ctrl+Y)" disabled><svg viewBox="0 0 24 24"><path d="M15 6l5 5-5 5M20 11H10a6 6 0 000 12" transform="translate(0 -2)"/></svg></button>
+  </div>
+  <div class="group">
+    <button id="zoom-out" title="Zoom out (Ctrl -)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+    <span id="zoom">100%</span>
+    <button id="zoom-in" title="Zoom in (Ctrl +)"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+  </div>
+  <button id="save" title="Save a copy (Ctrl+S)" disabled>Save a copy</button>
+</header>
+<main id="pages"></main>
+<div id="message">Opening…</div>
+<label id="choose" hidden>Choose the PDF file<input type="file" accept=".pdf,application/pdf" hidden></label>
+<script src="pdf-lib.min.js"></script>
+<script src="editor.js" type="module"></script>
+</body>
+</html>

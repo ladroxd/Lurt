@@ -8,9 +8,6 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 ## Release
 
-- [x] Push `main` up to the Google account button (4442139).
-- [x] Push the skeleton, Delete all browser data, Chrome import, branded loading screen, Fewer processes and Privacy page commits.
-- [x] Push the downloads button, Downloads page and the built-in extensions plan (d214c6a).
 - [ ] For each new version: bump `version` in `Cargo.toml`, add `.github/release-notes/vX.Y.Z.md` (from `TEMPLATE.md`), update the version in `assets/readme/version.svg` and `assets/readme/download.svg`, push `main`.
 
 ## Trust and antivirus
@@ -54,7 +51,7 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 - [ ] **Developer mode.** A switch on the extensions page that reveals "Load unpacked": pick a folder with a `manifest.json` and Lurt loads it, with a reload button for development.
 - [ ] **Built-in extensions.** Bundle the owner's own extensions with Lurt, turned off by default and enabled from the extensions page.
 - [ ] **Built-in: Video & audio downloader.** A download button on YouTube (and other video sites it supports) to save as MP3, M4A, OPUS, WAV or FLAC audio, or MP4, WEBM or MKV video. Pick the quality (up to 4K and 60 fps), download whole playlists, and choose subtitles and the thumbnail. Built on yt-dlp and ffmpeg, downloaded on first use rather than bundled, with progress in the downloads panel. Only for videos you're allowed to download.
-- [ ] **Built-in: PDF tools.** In Lurt's PDF viewer: free draw with pen, highlighter and eraser (colors and sizes), text boxes, shapes and arrows, sticky notes, highlight and underline text, sign with a drawn or typed signature, fill forms, and save the edited PDF or export pages as images. Undo and redo, and annotations stay editable after saving.
+- [ ] **More PDF tools** for the editor: shapes and arrows, sticky notes, highlight and underline that follow the text, sign with a drawn or typed signature, fill forms, export pages as images, and marks that stay editable after saving (today **Save a copy** makes them permanent).
 - [ ] **Built-in: Screenshot tool.** Capture the visible page, the full scrolling page or a selected area, then draw on it, blur parts out and copy or save it.
 - [ ] **Built-in: Picture-in-picture.** A button on any video to pop it out into a small always-on-top window.
 - [ ] **Built-in: Dark mode for every site.** Darkens sites that have no dark theme, with a per-site switch.
@@ -68,10 +65,9 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 - [ ] Drag and drop files from Explorer onto the window to open them (needs the WebView2 file path from `postMessageWithAdditionalObjects`).
 - [ ] "Open file…" (Ctrl+O) with a Windows file picker.
-- [ ] Register Lurt as a handler for `.pdf`, `.html` and image files ("Open with").
+- [ ] Let Lurt open image files from Explorer (`.png`, `.jpg`, `.gif`, `.webp`): web links, HTML, SVG and PDF are done.
 - [ ] Downloads page: select several downloads and remove or delete their files at once; delete the file itself from the list.
 - [ ] Find in page (Ctrl+F) styled like the rest of the UI.
-- [ ] Zoom controls (Ctrl+plus, Ctrl+minus, Ctrl+0) with a zoom indicator.
 
 ## Startup
 
@@ -86,6 +82,10 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 These work in tests and screenshots but need a real mouse and keyboard to confirm:
 
+- [ ] **Make default** in Settings > Browsing: pick Lurt in Windows for web links and for `.pdf`, then click a link in another app: it opens as a tab and Lurt comes to the front.
+- [ ] Double-click a `.webloc` and a `.url` file with Lurt chosen under "Open with".
+- [ ] Zoom with Ctrl+plus, Ctrl+minus, Ctrl+0 and Ctrl+scroll: the zoom message shows each time.
+- [ ] PDF editor with a pen or touch screen, on a scanned PDF and on a very large one; open a saved copy in another PDF app.
 - [ ] Address bar: click once selects the whole URL; drag to highlight part of it.
 - [ ] Waking a sleeping tab shows the blurred picture of the page.
 - [ ] Dragging bookmarks between the bar and open folder menus on a real website (the page is swapped for a snapshot while menus are open).

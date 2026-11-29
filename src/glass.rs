@@ -50,6 +50,16 @@ pub fn work_area(window: &Window) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// Show the window, restore it if minimized, and put it in front.
+pub fn bring_forward(window: &Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SW_SHOW, ShowWindow};
+    let hwnd = HWND(window.hwnd() as _);
+    unsafe {
+        let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 /// Where the mouse is on screen, in physical pixels.
 pub fn cursor() -> (i32, i32) {
     let mut p = windows::Win32::Foundation::POINT::default();

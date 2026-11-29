@@ -27,15 +27,75 @@ pub fn local_file_url(input: &str) -> Option<String> {
     url::Url::from_file_path(s.replace('/', r"\")).ok().map(|u| u.to_string())
 }
 
+/// The web address saved in a shortcut file (`.url` from Windows, `.webloc` from a
+/// Mac), given the file's `file:` URL. Only http and https addresses are followed.
+fn shortcut_target(file: &str) -> Option<String> {
+    use std::io::Read;
+    let path = url::Url::parse(file).ok()?.to_file_path().ok()?;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if ext != "url" && ext != "webloc" {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    let found = if ext == "url" { url_file(&bytes) } else { webloc_file(&bytes) }?;
+    let parsed = url::Url::parse(found.trim()).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.to_string())
+}
+
+/// `URL=` in the `[InternetShortcut]` section.
+fn url_file(bytes: &[u8]) -> Option<String> {
+    let text = if let Some(wide) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        String::from_utf16_lossy(&wide.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_string()
+    };
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line.eq_ignore_ascii_case("[InternetShortcut]");
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| inside) {
+            if key.trim().eq_ignore_ascii_case("URL") {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The `URL` string of a property list, in either of its two forms: XML or binary.
+fn webloc_file(bytes: &[u8]) -> Option<String> {
+    if !bytes.starts_with(b"bplist00") {
+        let text = String::from_utf8_lossy(bytes);
+        let after = &text[text.find("<key>URL</key>")?..];
+        let value = &after[after.find("<string>")? + "<string>".len()..];
+        let value = &value[..value.find("</string>")?];
+        return Some(value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"));
+    }
+    // Binary: an ASCII string is a 0x5n marker (n = length, 15 meaning that the length
+    // follows as a one or two byte integer) and then its characters.
+    let at = bytes.windows(4).position(|w| w.eq_ignore_ascii_case(b"http"))?;
+    let before = |n: usize| at.checked_sub(n).map(|i| bytes[i]);
+    let len = if before(3) == Some(0x5F) && before(2) == Some(0x10) {
+        usize::from(before(1)?)
+    } else if before(4) == Some(0x5F) && before(3) == Some(0x11) {
+        usize::from(u16::from_be_bytes([before(2)?, before(1)?]))
+    } else {
+        usize::from(before(1).filter(|m| m & 0xF0 == 0x50)? & 0x0F)
+    };
+    String::from_utf8(bytes.get(at..at + len)?.to_vec()).ok()
+}
+
 /// Decide whether what the user typed is an address or a search.
 pub fn resolve_input(input: &str, engine: &str) -> String {
     let s = input.trim();
     if s.is_empty() {
         return String::new();
     }
-    // Local files: images, PDFs and HTML open right in the browser.
+    // Local files: images, PDFs and HTML open right in the browser, and web
+    // shortcut files open the address saved in them.
     if let Some(u) = local_file_url(s) {
-        return u;
+        return shortcut_target(&u).unwrap_or(u);
     }
     let lower = s.to_ascii_lowercase();
     for scheme in ["http://", "https://", "file://", "about:", "edge://", "view-source:", "data:"] {
@@ -161,6 +221,30 @@ pub fn is_internal(u: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_files() {
+        let dir = std::env::temp_dir().join(format!("lurt-shortcuts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            resolve_input(path.to_str().unwrap(), "google")
+        };
+        let ini = b"[{000214A0}]\r\nURL=https://no.example/\r\n[InternetShortcut]\r\nURL=https://a.example/?x=1&y=2\r\n";
+        assert_eq!(open("my site.url", ini), "https://a.example/?x=1&y=2");
+        let xml = b"<plist><dict><key>URL</key>\n<string>https://b.example/?x=1&amp;y=2</string></dict></plist>";
+        assert_eq!(open("b.webloc", xml), "https://b.example/?x=1&y=2");
+        // Binary property lists: a short string, and one with its length spelled out.
+        let short = b"bplist00\xd1\x01\x02SURL\x5ehttps://c.test\x08";
+        assert_eq!(open("c.webloc", short), "https://c.test/");
+        let long = b"bplist00\xd1\x01\x02SURL\x5f\x10\x18https://d.example/a/page\x08\x0b";
+        assert_eq!(open("d.webloc", long), "https://d.example/a/page");
+        // Anything but a web address is left alone: the file itself is shown.
+        assert!(open("e.url", b"[InternetShortcut]\nURL=file:///C:/Windows/win.ini\n").ends_with("/e.url"));
+        assert!(open("f.webloc", b"bplist00").ends_with("/f.webloc"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn input_resolution() {

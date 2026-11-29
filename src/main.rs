@@ -4,11 +4,14 @@
 //! browser UI ("chrome"), and one WebView2 per awake tab, all sharing one engine process.
 
 mod account;
+mod defaults;
 mod dialogs;
 mod privacy;
 mod blocker;
 mod glass;
 mod importer;
+mod instance;
+mod pdfedit;
 mod splash;
 mod store;
 mod tabs;
@@ -92,6 +95,8 @@ pub enum Ev {
     /// New tab shortcuts found while importing a browser profile: (title, url).
     ImportedShortcuts(Vec<(String, String)>),
     SignedOut,
+    /// Lurt was launched again: the address to open here, or "" to just come forward.
+    External(String),
 }
 
 const UI_HTML: &str = include_str!("../ui/index.html");
@@ -144,6 +149,8 @@ struct App {
     /// Per-session seed for fingerprint noise.
     seed: u32,
     downloads: Vec<store::Download>,
+    /// Copies the PDF editor is saving: (download, tab).
+    pdf_saves: Vec<(u32, u32)>,
     /// Progress updates to the UI are batched until then.
     dl_push_at: Option<Instant>,
 }
@@ -168,6 +175,14 @@ fn main() {
     T0.get_or_init(Instant::now);
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    // Before touching the profile: if Lurt is already running on it, hand over and exit.
+    if !bench() {
+        if !instance::claim(&Store::data_dir(), &launch_input(), &proxy) {
+            return;
+        }
+        defaults::repair();
+    }
 
     let store = Store::open();
     let downloads = store.load_downloads();
@@ -212,7 +227,7 @@ fn main() {
         window.set_visible(true);
         let dark = is_dark(&settings.theme);
         let session = store.load_session();
-        let has_arg = std::env::args().skip(1).any(|a| !a.starts_with("--"));
+        let has_arg = !launch_input().is_empty();
         let blank = !has_arg
             && (!settings.restore_session
                 || session.tabs.get(session.active).is_none_or(|t| t.url.is_empty()));
@@ -304,6 +319,7 @@ fn main() {
         exit_clear: None,
         exit_cleared: false,
         downloads,
+        pdf_saves: Vec::new(),
         dl_push_at: None,
         seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos() ^ d.as_secs() as u32),
     };
@@ -367,7 +383,11 @@ fn main() {
             wake = wake.min(t);
         }
         *cf = ControlFlow::WaitUntil(wake);
+        if app.quit && app.exit_clear.is_none() && !app.may_quit() {
+            app.quit = false;
+        }
         if app.quit {
+            instance::closing();
             if app.exit_clear.is_none() {
                 app.begin_exit_clear();
             }
@@ -380,6 +400,11 @@ fn main() {
             }
         }
     });
+}
+
+/// What Lurt was started with: an address, a file or search words ("" for none).
+fn launch_input() -> String {
+    std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect::<Vec<_>>().join(" ")
 }
 
 fn download_prefs(s: &Settings) -> blocker::DownloadPrefs {
@@ -454,7 +479,7 @@ impl App {
                     "loading": t.loading, "blocked": t.blocked,
                     "asleep": t.view.is_none() && !t.url.is_empty(),
                     "shown": t.view.is_some() && t.shown,
-                    "private": t.private,
+                    "private": t.private, "editing": t.editing,
                     "audible": t.audible && t.view.is_some(), "muted": t.muted, "volume": t.volume,
                 })
             })
@@ -604,9 +629,9 @@ impl App {
         self.active = self.tabs[session.active.min(self.tabs.len() - 1)].id;
 
         // `lurt.exe <url or search>` opens it in a new tab (e.g. as the default browser).
-        let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
-        if !args.is_empty() {
-            let url = util::resolve_input(&args.join(" "), &self.settings.search);
+        let input = launch_input();
+        if !input.is_empty() {
+            let url = util::resolve_input(&input, &self.settings.search);
             // Reuse a blank start tab rather than leaving it behind.
             let target = match self.tab(self.active) {
                 Some(t) if t.url.is_empty() => t.id,
@@ -617,8 +642,10 @@ impl App {
                     id
                 }
             };
+            let private = self.settings.always_private;
             if let Some(t) = self.tab_mut(target) {
                 t.url = url;
+                t.private = private;
             }
             self.active = target;
         }
@@ -645,10 +672,12 @@ impl App {
         let url = self.tabs[idx].url.clone();
         let private = self.tabs[idx].private;
         let s = &self.settings;
-        let script = privacy::page_script(s.gpc, s.fingerprint, self.seed);
+        let edit = self.tabs[idx].editing;
+        // The editor is Lurt's own page: nothing to hide from it.
+        let script = if edit { None } else { privacy::page_script(s.gpc, s.fingerprint, self.seed) };
         let view = tabs::create(
             id,
-            ViewOpts { url: &url, bounds: vp, visible: false, theme, private, zoom: s.page_zoom, script },
+            ViewOpts { url: &url, bounds: vp, visible: false, theme, private, zoom: s.page_zoom, script, edit },
             &mut self.ctx,
             &self.window,
             &self.proxy,
@@ -719,22 +748,100 @@ impl App {
     }
 
     fn open_tab(&mut self, url: Option<String>, next_to_active: bool, private: bool) -> u32 {
+        let blank = url.is_none();
+        let mut tab = Tab::new(0, url.unwrap_or_default(), String::new());
+        tab.private = private;
+        let id = self.add_tab(tab, next_to_active);
+        if blank {
+            self.focus_address();
+        }
+        id
+    }
+
+    /// Give a new tab its number, put it in the strip and switch to it.
+    fn add_tab(&mut self, mut tab: Tab, next_to_active: bool) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
+        tab.id = id;
         let pos = if next_to_active {
             self.tabs.iter().position(|t| t.id == self.active).map_or(self.tabs.len(), |i| i + 1)
         } else {
             self.tabs.len()
         };
-        let blank = url.is_none();
-        let mut tab = Tab::new(id, url.unwrap_or_default(), String::new());
-        tab.private = private;
         self.tabs.insert(pos, tab);
         self.activate(id);
-        if blank {
-            self.focus_address();
-        }
         id
+    }
+
+    /// Open the editor on the PDF you're viewing, in a tab beside it.
+    fn edit_pdf(&mut self) {
+        let Some(t) = self.tab(self.active).filter(|t| !t.editing && pdfedit::can_open(&t.url)) else { return };
+        let mut tab = Tab::new(0, t.url.clone(), format!("Edit · {}", pdfedit::file_name(&t.url)));
+        tab.private = t.private;
+        tab.editing = true;
+        self.add_tab(tab, true);
+    }
+
+    /// Whether a tab's unsaved PDF marks may be thrown away: the first try only warns.
+    fn may_discard(&mut self, id: u32) -> bool {
+        let Some(t) = self.tab_mut(id).filter(|t| t.unsaved) else { return true };
+        if t.warned.is_some_and(|w| w.elapsed() < Duration::from_secs(8)) {
+            return true;
+        }
+        t.warned = Some(Instant::now());
+        self.activate(id);
+        self.toast("Your PDF edits aren't saved. Do that again to discard them");
+        false
+    }
+
+    /// Quitting with unsaved PDF marks takes a second try too.
+    fn may_quit(&mut self) -> bool {
+        let unsaved: Vec<u32> = self.tabs.iter().filter(|t| t.unsaved).map(|t| t.id).collect();
+        let warned = |t: &Tab| t.warned.is_some_and(|w| w.elapsed() < Duration::from_secs(8));
+        if unsaved.iter().all(|id| self.tab(*id).is_some_and(warned)) {
+            return true;
+        }
+        for t in self.tabs.iter_mut().filter(|t| t.unsaved) {
+            t.warned = Some(Instant::now());
+        }
+        self.window.set_visible(true);
+        self.activate(unsaved[0]);
+        self.toast("Your PDF edits aren't saved. Close again to discard them");
+        false
+    }
+
+    /// Another launch of Lurt: come forward and open what it was given in a tab.
+    fn open_external(&mut self, input: &str) {
+        glass::bring_forward(&self.window);
+        let url = util::resolve_input(input, &self.settings.search);
+        if url.is_empty() {
+            return;
+        }
+        // Leave whatever covers the page: a fullscreen video, Settings, a menu.
+        if self.fullscreen {
+            self.fullscreen = false;
+            self.window.set_fullscreen(None);
+            self.layout();
+        }
+        self.send(json!({ "t": "external" }));
+        // Reuse a blank tab you're on rather than leaving it behind.
+        let private = self.settings.always_private;
+        match self.tab(self.active) {
+            Some(t) if t.url.is_empty() && t.private == private => {
+                self.overlay = false;
+                self.navigate(url);
+            }
+            _ => {
+                self.open_tab(Some(url), false, private);
+            }
+        }
+    }
+
+    fn send_default_browser(&self) {
+        self.send(json!({
+            "t": "defaultBrowser", "isDefault": defaults::is_default(), "isPdf": defaults::is_pdf_default(),
+            "registered": defaults::registered(), "packaged": defaults::packaged(),
+        }));
     }
 
     fn activate(&mut self, id: u32) {
@@ -777,9 +884,12 @@ impl App {
     }
 
     fn close_tab(&mut self, id: u32) {
+        if !self.may_discard(id) {
+            return;
+        }
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
         let t = self.tabs.remove(i);
-        if !t.url.is_empty() && !t.private {
+        if !t.url.is_empty() && !t.private && !t.editing {
             self.closed.push(t.url.clone());
             if self.closed.len() > 25 {
                 self.closed.remove(0);
@@ -810,6 +920,11 @@ impl App {
         }
         let id = self.active;
         self.overlay = false;
+        // Going somewhere else from the editor keeps it, and your marks, where they are.
+        if self.tab(id).is_some_and(|t| t.editing) {
+            self.new_tab(Some(url), true);
+            return;
+        }
         let Some(t) = self.tab_mut(id) else { return };
         match &t.view {
             Some(v) => {
@@ -836,7 +951,12 @@ impl App {
         }
         // The start page needs no page view at all, so drop it to free memory.
         let id = self.active;
+        if !self.may_discard(id) {
+            return;
+        }
         if let Some(t) = self.tab_mut(id) {
+            t.editing = false;
+            t.unsaved = false;
             t.view = None;
             t.shown = false;
             t.reveal_by = None;
@@ -873,6 +993,7 @@ impl App {
             for t in self.tabs.iter_mut() {
                 if t.id != self.active
                     && !t.private
+                    && !t.editing
                     && t.last_active.elapsed() > limit
                     && t.view.as_ref().is_some_and(|v| !tabs::is_playing_audio(v))
                 {
@@ -985,6 +1106,7 @@ impl App {
         if old.page_zoom != s.page_zoom {
             for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
                 tabs::set_zoom(v, s.page_zoom);
+                tabs::zoom_overlay(v, s.page_zoom);
             }
         }
         if old.theme != s.theme {
@@ -1074,7 +1196,7 @@ impl App {
     /// Recreate page views (for settings baked into them): background tabs reload when
     /// you switch to them, the current one now. Private tabs keep theirs.
     fn reload_views(&mut self) {
-        for t in self.tabs.iter_mut().filter(|t| !t.private && t.view.is_some()) {
+        for t in self.tabs.iter_mut().filter(|t| !t.private && !t.editing && t.view.is_some()) {
             t.view = None;
             t.loading = false;
             t.shown = false;
@@ -1109,6 +1231,7 @@ impl App {
     /// Inject cosmetic ad filters and the user's site mods once a page's DOM is ready.
     fn inject_page(&self, id: u32) {
         let Some(view) = self.tab(id).and_then(|t| t.view.as_ref()) else { return };
+        tabs::zoom_overlay(view, self.settings.page_zoom);
         let url = view.url().unwrap_or_default();
         let host = util::host_of(&url);
         let mut css = String::new();
@@ -1188,6 +1311,10 @@ impl App {
             Ev::Title(id, title) => {
                 if let Some(t) = self.tab_mut(id) {
                     t.title = title;
+                    if t.editing {
+                        self.push_state();
+                        return;
+                    }
                     let (url, title) = (t.url.clone(), t.title.clone());
                     if !util::is_internal(&url) {
                         self.store.set_title(&url, &title);
@@ -1213,14 +1340,15 @@ impl App {
                 if started {
                     t.blocked = 0;
                     t.blocked_log.clear();
-                } else if !util::is_internal(&url) && !t.private {
+                } else if !util::is_internal(&url) && !t.private && !t.editing {
                     let title = t.title.clone();
                     self.store.add_visit(&url, &title);
                 }
                 self.push_state();
             }
             Ev::Source(id, url) => {
-                let Some(t) = self.tab_mut(id) else { return };
+                // The editor's tab keeps showing the PDF's own address.
+                let Some(t) = self.tab_mut(id).filter(|t| !t.editing) else { return };
                 if t.url != url {
                     if util::host_of(&t.url) != util::host_of(&url) {
                         t.fav.clear();
@@ -1287,6 +1415,7 @@ impl App {
                 }
             }
             Ev::Cleared => self.exit_cleared = true,
+            Ev::External(input) => self.open_external(&input),
             Ev::FoundIcon(host, url) => self.remember_icon(&host, &url),
             Ev::DlStart { tab, dl, mut path, url, total, ask, open } => {
                 if ask {
@@ -1304,6 +1433,9 @@ impl App {
                 }
                 let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
                 let private = self.tab(tab).is_some_and(|t| t.private);
+                if self.tab(tab).is_some_and(|t| t.editing) {
+                    self.pdf_saves.push((dl, tab));
+                }
                 self.toast(&format!("Downloading {name}"));
                 self.downloads.insert(0, store::Download {
                     id: dl, name: name.clone(), path, url, total, recv: 0, state: "progress".into(), reason: String::new(),
@@ -1345,7 +1477,11 @@ impl App {
                 }
                 if matches!(state, "done" | "failed" | "canceled") {
                     tabs::forget_download(dl);
+                    let saved = self.pdf_saves.iter().position(|s| s.0 == dl).map(|i| self.pdf_saves.remove(i).1);
                     if state == "done" {
+                        if let Some(v) = saved.and_then(|id| self.tabs.iter().find(|t| t.id == id)).and_then(|t| t.view.as_ref()) {
+                            let _ = v.evaluate_script("window.lurtSaved&&lurtSaved()");
+                        }
                         d.recv = d.total.max(d.recv);
                         if d.open {
                             let _ = std::process::Command::new("explorer").arg(&d.path).spawn();
@@ -1462,6 +1598,13 @@ impl App {
         // Websites can post here too, so only a few harmless messages are accepted.
         let Ok(m) = serde_json::from_str::<Value>(raw) else { return };
         match m["t"].as_str().unwrap_or("") {
+            // Only the editor's own tab has anything to say about unsaved marks.
+            "pdfDirty" => {
+                if let Some(t) = self.tab_mut(id).filter(|t| t.editing) {
+                    t.unsaved = m["d"].as_bool().unwrap_or(false);
+                    t.warned = None;
+                }
+            }
             // A new document: give it the tab's volume.
             "volumeAsk" => {
                 if let Some(t) = self.tab(id).filter(|t| t.volume != 100) {
@@ -1474,8 +1617,10 @@ impl App {
                 let k = m["k"].as_str().unwrap_or("").to_string();
                 self.shortcut(&k);
             }
+            // The Edit button on the PDF viewer's toolbar.
+            "editPdf" if id == self.active => self.edit_pdf(),
             "down" if id == self.active => self.send(json!({ "t": "pageDown" })),
-            "fav" => {
+            "fav" if !self.tab(id).is_some_and(|t| t.editing) => {
                 let u = m["u"].as_str().unwrap_or("");
                 if u.len() < 2048 && (u.starts_with("https://") || u.starts_with("http://")) {
                     let u = u.to_string();
@@ -1922,6 +2067,20 @@ impl App {
                 if let Ok(shape) = serde_json::from_value::<splash::Shape>(m["shape"].clone()) {
                     self.store.save_shape(&shape);
                 }
+            }
+            "defaultBrowser" => self.send_default_browser(),
+            "makeDefault" => {
+                let done = if defaults::packaged() { Ok(()) } else { defaults::register() };
+                match done {
+                    Ok(()) => defaults::open_settings(),
+                    Err(e) => self.toast(&format!("Couldn't register Lurt with Windows: {e}")),
+                }
+                self.send_default_browser();
+            }
+            "removeDefault" => {
+                defaults::unregister();
+                self.toast("Lurt removed from Windows' browser list");
+                self.send_default_browser();
             }
             "openData" => {
                 let _ = std::process::Command::new("explorer").arg(&self.store.dir).spawn();

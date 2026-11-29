@@ -292,11 +292,15 @@ pub fn next_pos(db: &Connection, parent: i64) -> f64 {
 }
 
 impl Store {
+    /// The profile folder. LURT_DATA points it elsewhere (benchmarks, portable installs).
+    pub fn data_dir() -> PathBuf {
+        std::env::var_os("LURT_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Lurt"))
+    }
+
     pub fn open() -> Self {
-        // LURT_DATA points the profile elsewhere (benchmarks, portable installs).
-        let dir = std::env::var_os("LURT_DATA").map(PathBuf::from).unwrap_or_else(|| {
-            dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Lurt")
-        });
+        let dir = Self::data_dir();
         let _ = fs::create_dir_all(dir.join("mods").join("ui"));
         let _ = fs::create_dir_all(dir.join("mods").join("sites"));
         write_mods_readme(&dir.join("mods"));

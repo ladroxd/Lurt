@@ -1,0 +1,37 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: #1b1d22; color: #e6e8ee; font: 13px "Segoe UI", sans-serif; overflow: hidden; }
+body { display: flex; flex-direction: column; }
+[hidden] { display: none !important; }
+
+#bar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 14px; padding: 7px 10px; background: #23262d; border-bottom: 1px solid #ffffff14; user-select: none; }
+.group { display: flex; align-items: center; gap: 3px; }
+button { display: grid; place-items: center; min-width: 32px; height: 32px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; cursor: pointer; }
+button:hover:not(:disabled) { background: #ffffff12; }
+button.on { background: #8ab4ff30; color: #a9c8ff; }
+button:disabled { opacity: .35; cursor: default; }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#colors button { min-width: 26px; width: 26px; height: 26px; border-radius: 50%; }
+#colors i { width: 16px; height: 16px; border-radius: 50%; box-shadow: 0 0 0 1px #ffffff40; }
+#colors button.on i { box-shadow: 0 0 0 2px #23262d, 0 0 0 4px #8ab4ff; }
+#sizes i { border-radius: 50%; background: currentColor; }
+#zoom { min-width: 44px; text-align: center; color: #aab0bc; }
+#save { padding: 0 14px; background: #8ab4ff; color: #10131a; font-weight: 600; }
+#save:hover:not(:disabled) { background: #a3c4ff; }
+.tool-eraser #colors, .tool-eraser #sizes { opacity: .35; pointer-events: none; }
+
+#pages { flex: 1; overflow: auto; padding: 18px; }
+.page { position: relative; margin: 0 auto 16px; background: #fff; box-shadow: 0 4px 22px #0008; }
+.page canvas, .page svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.page svg { fill: none; stroke: none; touch-action: none; overflow: hidden; }
+.tool-pen .page svg, .tool-marker .page svg { cursor: crosshair; }
+.tool-text .page svg { cursor: text; }
+.tool-text .page svg text { cursor: move; }
+.tool-eraser .page svg { cursor: cell; }
+.page svg path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.page svg path.marker { mix-blend-mode: multiply; }
+.page svg text { font-family: "Segoe UI", sans-serif; white-space: pre; stroke: none; user-select: none; }
+.page textarea { position: absolute; z-index: 2; border: 0; outline: 1px dashed #3b82f6; background: #ffffffd0; font-family: "Segoe UI", sans-serif; line-height: 1.25; resize: none; overflow: hidden; white-space: pre; }
+
+#message { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: 80%; padding: 9px 16px; border-radius: 10px; background: #2c3039; border: 1px solid #ffffff1f; text-align: center; }
+#message:empty { display: none; }
+#choose { position: fixed; left: 50%; top: 45%; transform: translateX(-50%); padding: 11px 18px; border-radius: 10px; background: #8ab4ff; color: #10131a; font-weight: 600; cursor: pointer; }

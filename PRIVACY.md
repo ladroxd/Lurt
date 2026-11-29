@@ -6,6 +6,10 @@ Lurt has no servers, accounts, analytics or telemetry. Its developer receives no
 
 History, bookmarks, settings, open tabs and the downloads list are stored in your Windows user profile (`%APPDATA%\Lurt`). Cookies, cache, saved passwords and form data are kept by the WebView2 engine in `%LOCALAPPDATA%\Lurt`. **Settings → Account** shows what is saved and can delete all of it.
 
+Editing a PDF from a website downloads it once more, without your cookies. The editor works on your PC and uploads nothing.
+
+If you choose **Make default**, Lurt adds itself to your user account's Windows registry so Windows can list it as a browser. **Settings → Browsing** removes it again.
+
 Importing from another browser reads that browser's bookmarks and history on your PC, only when you ask. Passwords and cookies are not imported.
 
 ## What Lurt connects to

@@ -9,7 +9,8 @@ use webview2_com::{
     BytesReceivedChangedEventHandler, ClearBrowsingDataCompletedHandler, DownloadStartingEventHandler,
     HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler, StateChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, PermissionRequestedEventHandler,
-    FaviconChangedEventHandler, GetFaviconCompletedHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
+    FaviconChangedEventHandler, GetFaviconCompletedHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET},
@@ -21,7 +22,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-use crate::{Ev, blocker::Shield, util};
+use crate::{Ev, blocker::Shield, pdfedit, util};
 
 const CONTENT_JS: &str = include_str!("content.js");
 const VOLUME_JS: &str = include_str!("volume.js");
@@ -54,6 +55,12 @@ pub struct Tab {
     pub muted: bool,
     /// Lurt's volume for this tab, 0..=100, on top of the site's own.
     pub volume: u8,
+    /// The tab is the PDF editor, working on the PDF at `url`.
+    pub editing: bool,
+    /// The editor has marks that aren't saved.
+    pub unsaved: bool,
+    /// You were warned about them at this time; closing again soon discards them.
+    pub warned: Option<Instant>,
 }
 
 impl Tab {
@@ -77,6 +84,9 @@ impl Tab {
             audible: false,
             muted: false,
             volume: 100,
+            editing: false,
+            unsaved: false,
+            warned: None,
         }
     }
 }
@@ -91,6 +101,8 @@ pub struct ViewOpts<'a> {
     pub zoom: u32,
     /// The privacy script for every frame (see `privacy::page_script`).
     pub script: Option<String>,
+    /// Open the PDF editor on `url` instead of loading it.
+    pub edit: bool,
 }
 
 /// WebView2 engine arguments, the same for every view (views sharing a profile must match).
@@ -281,7 +293,18 @@ pub fn create(
         }
     };
 
-    let view = WebViewBuilder::new_with_web_context(ctx)
+    let mut builder = WebViewBuilder::new_with_web_context(ctx);
+    if opts.edit {
+        let source = opts.url.to_string();
+        builder = builder
+            .with_asynchronous_custom_protocol(pdfedit::SCHEME.into(), move |_, request, responder| {
+                let source = source.clone();
+                // Reading or downloading a large PDF mustn't freeze the window.
+                std::thread::spawn(move || responder.respond(pdfedit::serve(&source, &request)));
+            })
+            .with_https_scheme(true);
+    }
+    let view = builder
         .with_additional_browser_args(ENGINE_ARGS.get().cloned().unwrap_or_default())
         .with_incognito(opts.private)
         .with_bounds(opts.bounds)
@@ -296,7 +319,8 @@ pub fn create(
         .with_new_window_req_handler(new_window)
         .with_devtools(true)
         // Ctrl + scroll, Ctrl +/-/0 and touchpad pinch.
-        .with_hotkeys_zoom(true)
+        // The editor zooms its own pages.
+        .with_hotkeys_zoom(!opts.edit)
         .with_theme(opts.theme)
         .with_scroll_bar_style(wry::ScrollBarStyle::FluentOverlay)
         .build_as_child(window)
@@ -305,9 +329,9 @@ pub fn create(
     if let Err(e) = unsafe { hook(&view, id, proxy.clone(), shield.clone()) } {
         eprintln!("lurt: native hooks failed for tab {id}: {e}");
     }
-    set_zoom(&view, opts.zoom);
+    set_zoom(&view, if opts.edit { 100 } else { opts.zoom });
     // Load only now, so the first page also gets clean links, HTTPS and privacy headers.
-    let _ = view.load_url(opts.url);
+    let _ = view.load_url(if opts.edit { pdfedit::PAGE } else { opts.url });
     Some(view)
 }
 
@@ -322,6 +346,25 @@ unsafe fn hook(
     let mut token = Default::default();
 
     unsafe {
+        // --- messages from local files ---
+        // wry drops what a `file:` page posts (it can't parse the address as a web
+        // request's), which left local files and PDFs without shortcuts or our buttons.
+        let p = proxy.clone();
+        wv.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut source = PWSTR::null();
+                args.Source(&mut source)?;
+                if take_pwstr(source).starts_with("file:") {
+                    let mut text = PWSTR::null();
+                    args.TryGetWebMessageAsString(&mut text)?;
+                    let _ = p.send_event(Ev::Page(id, take_pwstr(text)));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         // --- request blocking ---
         let filter = HSTRING::from("*");
         match wv.cast::<ICoreWebView2_22>() {
@@ -695,6 +738,11 @@ unsafe fn hook(
 }
 
 /// Show a page at this many percent of its normal size.
+/// Tell a PDF's Edit button (see content.js) the page zoom, so it keeps its size.
+pub fn zoom_overlay(view: &WebView, percent: u32) {
+    let _ = view.evaluate_script(&format!("window.__lurtZoom&&__lurtZoom({})", f64::from(percent) / 100.0));
+}
+
 pub fn set_zoom(view: &WebView, percent: u32) {
     let _ = view.zoom(f64::from(percent.clamp(25, 500)) / 100.0);
 }

@@ -6,16 +6,16 @@
   <a href="https://github.com/ladroxd/Lurt/releases/latest/download/Lurt.exe"><img src="assets/readme/download.svg" width="300" alt="Download Lurt for Windows"></a>
 </p>
 <p align="center">
-  <img src="assets/readme/version.svg" alt="Version 0.8.10">
+  <img src="assets/readme/version.svg" alt="Version 0.8.11">
   <img src="assets/readme/windows.svg" alt="Windows 10 and 11">
-  <img src="assets/readme/size.svg" alt="About 6 MB">
+  <img src="assets/readme/size.svg" alt="About 8 MB">
   <img src="assets/readme/rust.svg" alt="Made with Rust">
 </p>
 <p align="center"><sub>No installer: download <code>Lurt.exe</code> and run it. <a href="https://github.com/ladroxd/Lurt/releases">All releases</a></sub></p>
 
 A light, fast browser for Windows, written in Rust, with a liquid-glass interface.
 
-- **Engine:** the WebView2 (Chromium) runtime that ships with Windows, so there is no bundled browser engine. `Lurt.exe` is about 6 MB.
+- **Engine:** the WebView2 (Chromium) runtime that ships with Windows, so there is no bundled browser engine. `Lurt.exe` is about 8 MB.
 - **Window:** [tao](https://crates.io/crates/tao) + [wry](https://crates.io/crates/wry), borderless with a native blur/acrylic/mica backdrop.
 - **Tabs:** one WebView2 per awake tab, all sharing one engine process. New tabs and restored tabs cost nothing until you open them, and idle background tabs go to sleep.
 - **Blocking:** Brave's [adblock-rust](https://crates.io/crates/adblock) engine (EasyList, EasyPrivacy, Peter Lowe's list) on every network request, plus cosmetic filtering and WebView2's built-in tracking prevention.
@@ -30,6 +30,8 @@ target\release\Lurt.exe github.com  # open a page (or search terms) in a new tab
 ## Startup
 
 The window appears in about 30 ms with a shimmering skeleton of the UI, drawn natively while the WebView2 engine starts underneath (0.3 s warm, a few seconds on the first launch after boot), then fades into the real interface. New tabs show a page skeleton instead of a white flash until the site has content.
+
+The PDF editor uses [PDF.js](https://github.com/mozilla/pdf.js) and [pdf-lib](https://github.com/Hopding/pdf-lib); their licenses are in `assets/pdfedit/LICENSES.txt`.
 
 `LURT_BENCH=1` prints startup timings to stderr without showing a window. `LURT_DATA=<dir>` uses a separate profile.
 

@@ -8,6 +8,24 @@ All notable changes to Lurt are listed here, newest first.
 ### Changed
 ### Fixed
 
+## [0.8.11] - 2026-11-29
+
+### Added
+
+- Lurt can be your default browser: **Settings → Browsing → Make default** lists it in Windows and opens the Default apps page, where you pick it. It can open web links and HTML, PDF and SVG files.
+- Lurt can be your PDF viewer, with its own entry and status under **Settings → Browsing**.
+- Draw on PDFs: press **Edit** in the PDF viewer's toolbar for a pen, highlighter, text, eraser, colors, sizes and undo. **Save a copy** writes your marks into a new PDF; the original stays as it was.
+- Web shortcut files (`.url` from Windows, `.webloc` from a Mac) open the website saved in them.
+- Opening a link or file while Lurt is running adds a tab to the open window instead of starting a second copy.
+
+### Changed
+
+- `Lurt.exe` is about 8 MB, up from about 7 MB, with the PDF editor built in.
+
+### Fixed
+
+- Keyboard shortcuts such as Ctrl+T and Ctrl+W work on local files and PDFs.
+
 ## [0.8.10] - 2026-11-29
 
 ### Fixed
