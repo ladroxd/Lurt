@@ -5,7 +5,16 @@ All notable changes to Lurt are listed here, newest first.
 ## [Unreleased]
 
 ### Added
+
+- Drag a tab out of the strip to give it its own window, or drop it on another window's strip to move it there. The page keeps running as it was. A preview follows the pointer and says where the tab will land.
+- **Settings → Extensions**: a YouTube ad blocker (on), a currency converter (off) and a page translator (off).
+- **New private tab** in the account menu.
+
 ### Changed
+
+- With several windows open, closing one closes only that window. After a crash or shutdown, the tabs of all windows come back in one window.
+- Dragging a window's only tab moves the window.
+
 ### Fixed
 
 ## [0.8.11] - 2026-11-29

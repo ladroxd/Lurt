@@ -151,6 +151,8 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .tab:hover .x, .tab.active .x { opacity: .8; }
 .tab .x:hover { background: var(--press); opacity: 1; }
 .tab.dragging { z-index: 2; color: rgb(var(--fg)); box-shadow: 0 6px 18px rgb(0 0 0 / .28); transition: none; }
+.tab.dragging.torn { opacity: .45; }
+body.tearing, body.tearing * { cursor: move !important; }
 .tab.asleep .fav { opacity: .45; filter: grayscale(1); }
 .tab.narrow { padding: 0; justify-content: center; }
 .tab.narrow .title, .tab.narrow .x { display: none; }

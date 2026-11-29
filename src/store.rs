@@ -93,6 +93,16 @@ pub struct Settings {
     pub bookmarks_bar: String,
     /// Delete history older than this many days, automatically. 0 = keep forever.
     pub history_days: u32,
+    /// Extension: block YouTube's video and page ads.
+    pub yt_adblock: bool,
+    /// Extension: show prices in `currency_to` (a code like "USD") beside the page's own.
+    pub currency: bool,
+    pub currency_to: String,
+    /// Extension: translate pages into `translate_to` (a language code like "en").
+    pub translate: bool,
+    pub translate_to: String,
+    /// Translate foreign pages without waiting for the button.
+    pub translate_auto: bool,
 }
 
 /// What to do with downloads of one file type.
@@ -185,6 +195,12 @@ impl Default for Settings {
             import_offered: Vec::new(),
             bookmarks_bar: "always".into(),
             history_days: 0,
+            yt_adblock: true,
+            currency: false,
+            currency_to: "USD".into(),
+            translate: false,
+            translate_to: "en".into(),
+            translate_auto: false,
         }
     }
 }

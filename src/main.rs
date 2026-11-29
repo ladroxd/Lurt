@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Lurt: a light browser. One borderless glass window, one small HTML layer for the
-//! browser UI ("chrome"), and one WebView2 per awake tab, all sharing one engine process.
+//! Lurt: a light browser. Borderless glass windows, each with one small HTML layer for
+//! the browser UI ("chrome") and one WebView2 per awake tab, all sharing one engine process.
 
 mod account;
 mod defaults;
 mod dialogs;
+mod extensions;
+mod ghost;
 mod privacy;
 mod blocker;
 mod glass;
@@ -28,7 +30,7 @@ use serde_json::{Value, json};
 use tao::{
     dpi::LogicalSize as WinSize,
     event::{Event, StartCause, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::{Fullscreen, ResizeDirection, Window, WindowBuilder},
 };
@@ -46,8 +48,8 @@ use crate::{
 
 /// Everything that reaches the event loop from webviews and worker threads.
 pub enum Ev {
-    /// Message from the browser UI.
-    Chrome(String),
+    /// (window, message from its browser UI)
+    Chrome(u32, String),
     /// Message from a website's content script.
     Page(u32, String),
     Title(u32, String),
@@ -95,6 +97,10 @@ pub enum Ev {
     /// New tab shortcuts found while importing a browser profile: (title, url).
     ImportedShortcuts(Vec<(String, String)>),
     SignedOut,
+    /// Exchange rates for the currency converter, as a JSON object per US dollar.
+    Rates(String),
+    /// (tab, the page's request, [translation, source language] pairs or null)
+    Translated(u32, u64, Value),
     /// Lurt was launched again: the address to open here, or "" to just come forward.
     External(String),
 }
@@ -111,36 +117,80 @@ struct Insets {
     l: f64,
 }
 
-struct App {
-    window: Window,
-    chrome: WebView,
-    ctx: WebContext,
-    proxy: EventLoopProxy<Ev>,
-    store: Store,
-    settings: Settings,
-    backdrop: &'static str,
-    shield: Rc<Shield>,
+/// One browser window. The order of the fields is the order they're dropped in: the
+/// views go before the window that holds them.
+struct Win {
+    /// Which window a UI message comes from; also the order windows were opened in.
+    serial: u32,
     tabs: Vec<Tab>,
     active: u32,
-    next_id: u32,
+    chrome: WebView,
+    window: Window,
     insets: Insets,
-    closed: Vec<String>,
     fullscreen: bool,
     overlay: bool,
     /// A rectangle of the page cut away for a toolbar popup: x, y, width, height, radius.
     hole: Option<[f64; 5]>,
     /// When to re-present the window so the Windows 10 blur covers its new size.
     glass_fix_at: Option<Instant>,
-    /// When to look up the signed-in Google account again (after Google pages load).
-    account_at: Option<Instant>,
-    accounts: Vec<account::Account>,
     /// "Maximized": Lurt fills the work area as a normal window, because Windows 10 paints
     /// the blur of a truly maximized window with a light gray fill (the browser looked
     /// brighter maximized). Holds the position and size to restore.
     zoom: Option<(tao::dpi::PhysicalPosition<i32>, tao::dpi::PhysicalSize<u32>)>,
+    ui_ready: bool,
+}
+
+impl Win {
+    fn new(serial: u32, window: Window, chrome: WebView) -> Self {
+        Self {
+            serial,
+            tabs: Vec::new(),
+            active: 0,
+            chrome,
+            window,
+            insets: Insets { t: 92.0, r: 8.0, b: 8.0, l: 8.0 },
+            fullscreen: false,
+            overlay: false,
+            hole: None,
+            glass_fix_at: None,
+            zoom: None,
+            ui_ready: false,
+        }
+    }
+
+    fn send(&self, v: &Value) {
+        let _ = self.chrome.evaluate_script(&format!("window.lurt&&lurt.on({v})"));
+    }
+}
+
+struct App {
+    /// The window being worked on: the one the current event came from (see `focus_window`).
+    w: Win,
+    /// All the other windows.
+    others: Vec<Win>,
+    next_serial: u32,
+    /// The window you used last.
+    front: u32,
+    /// A tab dragged out of the strip, waiting for the event loop to move it.
+    detach: Option<u32>,
+    ctx: WebContext,
+    proxy: EventLoopProxy<Ev>,
+    store: Store,
+    settings: Settings,
+    backdrop: &'static str,
+    shield: Rc<Shield>,
+    next_id: u32,
+    closed: Vec<String>,
+    /// When to look up the signed-in Google account again (after Google pages load).
+    account_at: Option<Instant>,
+    accounts: Vec<account::Account>,
+    /// Exchange rates, once the currency converter has them, and when to check again.
+    rates: Option<String>,
+    rates_at: Option<Instant>,
+    /// Translations being fetched.
+    translating: u32,
     /// When old history was last auto-deleted (checked hourly).
     pruned_at: Option<Instant>,
-    ui_ready: bool,
     started: Instant,
     quit: bool,
     /// Quitting waits until data marked "delete on quit" is gone, or this deadline.
@@ -200,16 +250,7 @@ fn main() {
         x = Some(pos.x + (size.width - w) / 2.0);
         y = Some(pos.y + (size.height - h) / 2.0 - size.height * 0.02);
     }
-    let mut builder = WindowBuilder::new()
-        .with_title("Lurt")
-        .with_decorations(false)
-        .with_transparent(true)
-        // No shadow: on Windows 10 it keeps an invisible frame around the window that
-        // the blur paints over, showing as a see-through band on three sides.
-        .with_undecorated_shadow(false)
-        .with_visible(false)
-        .with_inner_size(WinSize::new(w, h))
-        .with_min_inner_size(WinSize::new(520.0, 380.0));
+    let mut builder = window_builder().with_inner_size(WinSize::new(w, h));
     if let (Some(x), Some(y)) = (x, y) {
         builder = builder.with_position(tao::dpi::LogicalPosition::new(x.max(0.0), y.max(0.0)));
     }
@@ -258,31 +299,8 @@ fn main() {
 
     tabs::write_engine_prefs(&Store::webview_dir(), &settings);
     let mut ctx = WebContext::new(Some(Store::webview_dir()));
-    let page = UI_HTML.replace("/*CSS*/", UI_CSS).replace("/*JS*/", UI_JS).replace("__LURT_VERSION__", env!("CARGO_PKG_VERSION"));
-    let p = proxy.clone();
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let args = tabs::ENGINE_ARGS.get_or_init(|| tabs::engine_args(&settings)).clone();
-    let chrome = WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_additional_browser_args(args)
-        .with_html(page)
-        .with_transparent(true)
-        .with_bounds(Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(size.width, size.height).into(),
-        })
-        .with_ipc_handler(move |req| {
-            let _ = p.send_event(Ev::Chrome(req.into_body()));
-        })
-        .with_devtools(cfg!(debug_assertions))
-        .with_browser_accelerator_keys(false)
-        .with_hotkeys_zoom(false)
-        .with_theme(theme_of(&settings.theme))
-        .with_scroll_bar_style(wry::ScrollBarStyle::FluentOverlay)
-        .build_as_child(&window)
-        .expect("WebView2 runtime");
+    let chrome = chrome_view(&window, &mut ctx, &proxy, &settings, 1).expect("WebView2 runtime");
     mark("UI webview created (WebView2 engine up)");
-
-    tabs::set_tracking(&chrome, &settings.tracking);
 
     let shield = Rc::new(Shield::default());
     shield.enabled.set(settings.adblock);
@@ -292,28 +310,25 @@ fn main() {
     blocker::load(store.dir.clone(), false, settings.filter_lists.clone(), proxy.clone());
 
     let mut app = App {
-        window,
-        chrome,
+        w: Win::new(1, window, chrome),
+        others: Vec::new(),
+        next_serial: 2,
+        front: 1,
+        detach: None,
         ctx,
         proxy,
         store,
         settings,
         backdrop,
         shield,
-        tabs: Vec::new(),
-        active: 0,
         next_id: 1,
-        insets: Insets { t: 92.0, r: 8.0, b: 8.0, l: 8.0 },
         closed: Vec::new(),
-        fullscreen: false,
-        overlay: false,
-        hole: None,
-        glass_fix_at: None,
         account_at: Some(Instant::now() + Duration::from_secs(2)),
         accounts: Vec::new(),
-        zoom: None,
         pruned_at: None,
-        ui_ready: false,
+        rates: None,
+        rates_at: None,
+        translating: 0,
         started: Instant::now(),
         quit: false,
         exit_clear: None,
@@ -326,32 +341,33 @@ fn main() {
     app.restore_session();
 
     let mut next_tick = Instant::now() + Duration::from_secs(1);
-    event_loop.run(move |event, _, cf| {
+    event_loop.run(move |event, target, cf| {
         match event {
             Event::NewEvents(StartCause::Init) => mark("event loop running"),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                app.reveal_due();
+                app.each(App::reveal_due);
                 if Instant::now() >= next_tick {
                     app.tick();
-                    next_tick = Instant::now() + Duration::from_secs(if app.ui_ready { 60 } else { 1 });
+                    next_tick = Instant::now() + Duration::from_secs(if app.all_ready() { 60 } else { 1 });
                 }
             }
             Event::UserEvent(ev) => app.on_event(ev),
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => app.quit = true,
+            Event::WindowEvent { window_id, event, .. } if app.focus_where(|w| w.window.id() == window_id) => match event {
+                WindowEvent::Focused(true) => app.front = app.w.serial,
+                WindowEvent::CloseRequested => app.close_or_quit(),
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     // Win+Up, double-clicking or dragging to the top edge maximize for real;
                     // turn that into Lurt's own maximize (see `zoom`).
-                    if app.window.is_maximized() && !app.fullscreen {
-                        app.window.set_maximized(false);
+                    if app.w.window.is_maximized() && !app.w.fullscreen {
+                        app.w.window.set_maximized(false);
                         app.set_zoom(true);
-                    } else if app.zoom.is_some() && !app.fullscreen && !app.fills_work_area() {
+                    } else if app.w.zoom.is_some() && !app.w.fullscreen && !app.fills_work_area() {
                         // Snapped or resized some other way: no longer "maximized".
-                        app.zoom = None;
+                        app.w.zoom = None;
                     }
                     // Once resizing settles (maximize, restore, or the end of a drag).
                     if app.backdrop != "none" {
-                        app.glass_fix_at = Some(Instant::now() + Duration::from_millis(140));
+                        app.w.glass_fix_at = Some(Instant::now() + Duration::from_millis(140));
                     }
                     app.layout();
                     app.push_state();
@@ -360,26 +376,31 @@ fn main() {
             },
             _ => {}
         }
-        if app.ui_ready && app.account_at.is_some_and(|t| t <= Instant::now()) {
+        if let Some(id) = app.detach.take() {
+            app.move_tab(id, target);
+        }
+        if app.w.ui_ready && app.account_at.is_some_and(|t| t <= Instant::now()) {
             app.account_at = None;
-            account::refresh(&app.chrome, app.proxy.clone());
+            account::refresh(&app.w.chrome, app.proxy.clone());
         }
         if app.dl_push_at.is_some_and(|t| t <= Instant::now()) {
             app.dl_push_at = None;
             app.send_downloads();
         }
-        if app.glass_fix_at.is_some_and(|t| t <= Instant::now()) {
-            app.glass_fix_at = None;
-            glass::refresh(&app.window);
-        }
-        let mut wake = app.tabs.iter().filter_map(|t| t.reveal_by).min().map_or(next_tick, |r| r.min(next_tick));
-        if let Some(t) = app.glass_fix_at {
-            wake = wake.min(t);
+        let mut wake = next_tick;
+        for w in std::iter::once(&mut app.w).chain(app.others.iter_mut()) {
+            if w.glass_fix_at.is_some_and(|t| t <= Instant::now()) {
+                w.glass_fix_at = None;
+                glass::refresh(&w.window);
+            }
+            for t in w.tabs.iter().filter_map(|t| t.reveal_by).chain(w.glass_fix_at) {
+                wake = wake.min(t);
+            }
         }
         if let Some(t) = app.dl_push_at {
             wake = wake.min(t);
         }
-        if let Some(t) = app.account_at.filter(|_| app.ui_ready) {
+        if let Some(t) = app.account_at.filter(|_| app.w.ui_ready) {
             wake = wake.min(t);
         }
         *cf = ControlFlow::WaitUntil(wake);
@@ -405,6 +426,45 @@ fn main() {
 /// What Lurt was started with: an address, a file or search words ("" for none).
 fn launch_input() -> String {
     std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect::<Vec<_>>().join(" ")
+}
+
+fn window_builder() -> WindowBuilder {
+    WindowBuilder::new()
+        .with_title("Lurt")
+        .with_decorations(false)
+        .with_transparent(true)
+        // No shadow: on Windows 10 it keeps an invisible frame around the window that
+        // the blur paints over, showing as a see-through band on three sides.
+        .with_undecorated_shadow(false)
+        .with_visible(false)
+        .with_min_inner_size(WinSize::new(520.0, 380.0))
+}
+
+/// The browser UI that fills a window, behind its pages.
+fn chrome_view(window: &Window, ctx: &mut WebContext, proxy: &EventLoopProxy<Ev>, settings: &Settings, serial: u32) -> wry::Result<WebView> {
+    let page = UI_HTML.replace("/*CSS*/", UI_CSS).replace("/*JS*/", UI_JS).replace("__LURT_VERSION__", env!("CARGO_PKG_VERSION"));
+    let p = proxy.clone();
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let args = tabs::ENGINE_ARGS.get_or_init(|| tabs::engine_args(settings)).clone();
+    let chrome = WebViewBuilder::new_with_web_context(ctx)
+        .with_additional_browser_args(args)
+        .with_html(page)
+        .with_transparent(true)
+        .with_bounds(Rect {
+            position: LogicalPosition::new(0.0, 0.0).into(),
+            size: LogicalSize::new(size.width, size.height).into(),
+        })
+        .with_ipc_handler(move |req| {
+            let _ = p.send_event(Ev::Chrome(serial, req.into_body()));
+        })
+        .with_devtools(cfg!(debug_assertions))
+        .with_browser_accelerator_keys(false)
+        .with_hotkeys_zoom(false)
+        .with_theme(theme_of(&settings.theme))
+        .with_scroll_bar_style(wry::ScrollBarStyle::FluentOverlay)
+        .build_as_child(window)?;
+    tabs::set_tracking(&chrome, &settings.tracking);
+    Ok(chrome)
 }
 
 fn download_prefs(s: &Settings) -> blocker::DownloadPrefs {
@@ -441,16 +501,193 @@ fn theme_of(s: &str) -> Theme {
 impl App {
     // ---- talking to the UI ------------------------------------------------------
 
+    /// To the UI of the current window.
     fn send(&self, v: Value) {
-        let _ = self.chrome.evaluate_script(&format!("window.lurt&&lurt.on({v})"));
+        self.w.send(&v);
+    }
+
+    /// To the UI of every window.
+    fn broadcast(&self, v: Value) {
+        for w in std::iter::once(&self.w).chain(&self.others) {
+            w.send(&v);
+        }
+    }
+
+    // ---- windows ----------------------------------------------------------------
+
+    /// Make the window matching `f` the current one. False if there is none.
+    fn focus_where(&mut self, f: impl Fn(&Win) -> bool) -> bool {
+        if f(&self.w) {
+            return true;
+        }
+        let Some(i) = self.others.iter().position(f) else { return false };
+        std::mem::swap(&mut self.w, &mut self.others[i]);
+        true
+    }
+
+    fn focus_tab(&mut self, id: u32) -> bool {
+        self.focus_where(|w| w.tabs.iter().any(|t| t.id == id))
+    }
+
+    /// Run `f` with each window current in turn, then go back to the one that was.
+    fn each(&mut self, mut f: impl FnMut(&mut Self)) {
+        f(self);
+        for i in 0..self.others.len() {
+            std::mem::swap(&mut self.w, &mut self.others[i]);
+            f(self);
+            std::mem::swap(&mut self.w, &mut self.others[i]);
+        }
+    }
+
+    fn all_ready(&self) -> bool {
+        self.w.ui_ready && self.others.iter().all(|w| w.ui_ready)
+    }
+
+    /// Closing one of several windows closes just that one; closing the last quits.
+    fn close_or_quit(&mut self) {
+        if self.others.is_empty() {
+            self.quit = true;
+        } else if self.may_quit() {
+            self.close_window();
+        }
+    }
+
+    /// Close the current window, tabs and all. There must be another one.
+    fn close_window(&mut self) {
+        let Some(next) = self.others.pop() else { return };
+        let old = std::mem::replace(&mut self.w, next);
+        for t in &old.tabs {
+            self.remember_closed(t);
+        }
+        drop(old);
+        self.front = self.w.serial;
+        self.save_session();
+    }
+
+    fn remember_closed(&mut self, t: &Tab) {
+        if !t.url.is_empty() && !t.private && !t.editing {
+            self.closed.push(t.url.clone());
+            if self.closed.len() > 25 {
+                self.closed.remove(0);
+            }
+        }
+    }
+
+    /// Where a window goes so that its tab strip lands under the mouse.
+    fn drop_point(&self) -> tao::dpi::PhysicalPosition<i32> {
+        let (cx, cy) = glass::cursor();
+        let sf = self.w.window.scale_factor();
+        tao::dpi::PhysicalPosition::new(cx - (160.0 * sf) as i32, cy - (22.0 * sf) as i32)
+    }
+
+    /// A new window the size of the current one, under the mouse. Its UI isn't ready yet.
+    fn open_window(&mut self, target: &EventLoopWindowTarget<Ev>) -> Option<Win> {
+        let size = self.w.zoom.map_or_else(|| self.w.window.inner_size(), |z| z.1);
+        let window = window_builder().with_inner_size(size).with_position(self.drop_point()).build(target).ok()?;
+        glass::set_icon(&window);
+        glass::apply(&window, &self.settings.backdrop, is_dark(&self.settings.theme));
+        glass::set_window_opacity(&window, self.settings.window_opacity);
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        let chrome = chrome_view(&window, &mut self.ctx, &self.proxy, &self.settings, serial).ok()?;
+        Some(Win::new(serial, window, chrome))
+    }
+
+    /// The other window whose tab strip the mouse is on.
+    fn strip_under_mouse(&self) -> Option<usize> {
+        let (cx, cy) = glass::cursor();
+        let under = glass::window_at(cx, cy);
+        self.others.iter().position(|w| {
+            let top = w.window.outer_position().unwrap_or_default().y;
+            w.window.hwnd() as isize == under && f64::from(cy - top) < w.insets.t * w.window.scale_factor()
+        })
+    }
+
+    /// While a tab is held outside its strip: show it under the mouse, and what
+    /// letting go would do.
+    fn show_ghost(&self, id: u32) {
+        let Some(t) = self.tab(id) else { return };
+        let title = match (t.title.as_str(), t.url.as_str()) {
+            ("", "") => "New tab",
+            ("", url) => url,
+            (title, _) => title,
+        };
+        let caption = match self.strip_under_mouse() {
+            Some(_) => "Add to this window",
+            None if self.w.tabs.len() < 2 => "Move the window here",
+            None => "Open in a new window",
+        };
+        let at = self.drop_point();
+        ghost::show(at.x, at.y, self.w.window.scale_factor(), is_dark(&self.settings.theme), title, caption);
+    }
+
+    /// A tab was dragged out of its strip and dropped: move it to the window whose strip
+    /// it landed on, or else to a window of its own. The page moves as it is.
+    fn move_tab(&mut self, id: u32, target: &EventLoopWindowTarget<Ev>) {
+        if !self.focus_tab(id) {
+            return;
+        }
+        let to = match self.strip_under_mouse() {
+            Some(i) => i,
+            // A window's only tab already has a window of its own: move that one there.
+            None if self.w.tabs.len() < 2 => {
+                if let Some((_, size)) = self.w.zoom.take() {
+                    self.w.window.set_inner_size(size);
+                }
+                self.w.window.set_outer_position(self.drop_point());
+                self.push_state();
+                return;
+            }
+            None => {
+                let Some(w) = self.open_window(target) else {
+                    self.toast("Couldn't open a new window");
+                    return;
+                };
+                self.others.push(w);
+                self.others.len() - 1
+            }
+        };
+        let Some(i) = self.w.tabs.iter().position(|t| t.id == id) else { return };
+        let tab = self.w.tabs.remove(i);
+        if let Some(v) = &tab.view {
+            let _ = v.set_visible(false);
+            if let Err(e) = v.reparent(self.others[to].window.hwnd() as _) {
+                eprintln!("lurt: move tab {id}: {e}");
+            }
+        }
+        let emptied = self.w.tabs.is_empty();
+        if !emptied {
+            if id == self.w.active {
+                let next = self.w.tabs[i.min(self.w.tabs.len() - 1)].id;
+                self.activate(next);
+            } else {
+                self.push_state();
+            }
+        }
+        std::mem::swap(&mut self.w, &mut self.others[to]);
+        if emptied {
+            drop(self.others.remove(to));
+        }
+        self.front = self.w.serial;
+        self.w.tabs.push(tab);
+        if self.w.ui_ready {
+            glass::bring_forward(&self.w.window);
+            self.activate(id);
+            self.layout_tabs();
+        } else {
+            // Shown once the new window's UI reports in.
+            self.w.active = id;
+            self.layout_tabs();
+        }
+        self.save_session();
     }
 
     fn tab(&self, id: u32) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.id == id)
+        self.w.tabs.iter().find(|t| t.id == id)
     }
 
     fn tab_mut(&mut self, id: u32) -> Option<&mut Tab> {
-        self.tabs.iter_mut().find(|t| t.id == id)
+        self.w.tabs.iter_mut().find(|t| t.id == id)
     }
 
     /// While a woken tab loads, the UI shows its last picture, blurred.
@@ -466,12 +703,12 @@ impl App {
     }
 
     fn active_view(&self) -> Option<&WebView> {
-        self.tab(self.active).and_then(|t| t.view.as_ref())
+        self.tab(self.w.active).and_then(|t| t.view.as_ref())
     }
 
     fn push_state(&self) {
         let tabs: Vec<Value> = self
-            .tabs
+            .w.tabs
             .iter()
             .map(|t| {
                 json!({
@@ -484,19 +721,19 @@ impl App {
                 })
             })
             .collect();
-        let a = self.tab(self.active);
+        let a = self.tab(self.w.active);
         let url = a.map(|t| t.url.as_str()).unwrap_or("");
         self.send(json!({
-            "t": "state", "tabs": tabs, "active": self.active,
+            "t": "state", "tabs": tabs, "active": self.w.active,
             "back": a.is_some_and(|t| t.back), "fwd": a.is_some_and(|t| t.fwd),
             "star": !url.is_empty() && self.store.is_bookmarked(url),
             "allowed": self.shield.allowed(&util::host_of(url)),
-            "max": self.maximized(), "fs": self.fullscreen,
+            "max": self.maximized(), "fs": self.w.fullscreen,
         }));
     }
 
     fn send_settings(&self) {
-        self.send(json!({
+        self.broadcast(json!({
             "t": "settings", "s": self.settings, "backdrop": self.backdrop,
             "shield": self.shield.engine.borrow().is_some(),
             "modsDir": self.store.mods_dir().to_string_lossy(),
@@ -508,20 +745,20 @@ impl App {
     }
 
     fn focus_address(&self) {
-        let _ = self.chrome.focus();
+        let _ = self.w.chrome.focus();
         self.send(json!({ "t": "focus" }));
     }
 
     // ---- layout -----------------------------------------------------------------
 
     fn logical_size(&self) -> (f64, f64) {
-        let s = self.window.inner_size().to_logical::<f64>(self.window.scale_factor());
+        let s = self.w.window.inner_size().to_logical::<f64>(self.w.window.scale_factor());
         (s.width, s.height)
     }
 
     fn viewport(&self) -> Rect {
         let (w, h) = self.logical_size();
-        let i = if self.fullscreen { Insets::default() } else { self.insets };
+        let i = if self.w.fullscreen { Insets::default() } else { self.w.insets };
         Rect {
             position: LogicalPosition::new(i.l, i.t).into(),
             size: LogicalSize::new((w - i.l - i.r).max(1.0), (h - i.t - i.b).max(1.0)).into(),
@@ -548,36 +785,36 @@ impl App {
     }
 
     fn maximized(&self) -> bool {
-        self.zoom.is_some() || self.window.is_maximized()
+        self.w.zoom.is_some() || self.w.window.is_maximized()
     }
 
     fn fills_work_area(&self) -> bool {
-        let Some((x, y, w, h)) = glass::work_area(&self.window) else { return false };
-        let pos = self.window.outer_position().unwrap_or_default();
-        let size = self.window.outer_size();
+        let Some((x, y, w, h)) = glass::work_area(&self.w.window) else { return false };
+        let pos = self.w.window.outer_position().unwrap_or_default();
+        let size = self.w.window.outer_size();
         (pos.x - x).abs() <= 2 && (pos.y - y).abs() <= 2 && (size.width as i32 - w).abs() <= 2 && (size.height as i32 - h).abs() <= 2
     }
 
     /// Fill the monitor's work area (on) or go back to the size before (off).
     fn set_zoom(&mut self, on: bool) {
         if on {
-            let Some((x, y, w, h)) = glass::work_area(&self.window) else { return };
-            if self.zoom.is_none() {
-                let pos = self.window.outer_position().unwrap_or_default();
-                self.zoom = Some((pos, self.window.inner_size()));
+            let Some((x, y, w, h)) = glass::work_area(&self.w.window) else { return };
+            if self.w.zoom.is_none() {
+                let pos = self.w.window.outer_position().unwrap_or_default();
+                self.w.zoom = Some((pos, self.w.window.inner_size()));
             }
-            self.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
-            self.window.set_inner_size(tao::dpi::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
-        } else if let Some((pos, size)) = self.zoom.take() {
-            self.window.set_inner_size(size);
-            self.window.set_outer_position(pos);
+            self.w.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, y));
+            self.w.window.set_inner_size(tao::dpi::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+        } else if let Some((pos, size)) = self.w.zoom.take() {
+            self.w.window.set_inner_size(size);
+            self.w.window.set_outer_position(pos);
         }
         self.push_state();
     }
 
     fn layout(&self) {
         let (w, h) = self.logical_size();
-        let _ = self.chrome.set_bounds(Rect {
+        let _ = self.w.chrome.set_bounds(Rect {
             position: LogicalPosition::new(0.0, 0.0).into(),
             size: LogicalSize::new(w, h).into(),
         });
@@ -587,19 +824,19 @@ impl App {
 
     fn layout_tabs(&self) {
         let vp = self.viewport();
-        let sf = self.window.scale_factor();
+        let sf = self.w.window.scale_factor();
         let px = vp.size.to_physical::<i32>(sf);
-        let radius = if self.settings.rounded_pages && !self.fullscreen {
+        let radius = if self.settings.rounded_pages && !self.w.fullscreen {
             (f64::from(self.settings.radius) * 0.7 * sf).round() as i32
         } else {
             0
         };
-        for t in &self.tabs {
+        for t in &self.w.tabs {
             if let Some(v) = &t.view {
                 let _ = v.set_bounds(vp);
                 // The hole is given in window coordinates; the view starts at the viewport.
                 let at = vp.position.to_logical::<f64>(sf);
-                let hole = self.hole.filter(|_| !self.fullscreen).map(|[x, y, w, h, r]| {
+                let hole = self.w.hole.filter(|_| !self.w.fullscreen).map(|[x, y, w, h, r]| {
                     let p = |n: f64| (n * sf).round() as i32;
                     [p(x - at.x), p(y - at.y), p(x - at.x + w), p(y - at.y + h), p(r)]
                 });
@@ -619,26 +856,26 @@ impl App {
         for t in session.tabs {
             let id = self.next_id;
             self.next_id += 1;
-            self.tabs.push(Tab::new(id, t.url, t.title));
+            self.w.tabs.push(Tab::new(id, t.url, t.title));
         }
-        if self.tabs.is_empty() {
-            self.tabs.push(Tab::new(self.next_id, String::new(), String::new()));
+        if self.w.tabs.is_empty() {
+            self.w.tabs.push(Tab::new(self.next_id, String::new(), String::new()));
             self.next_id += 1;
         }
         // Only the active tab gets a page view; the rest stay asleep until opened.
-        self.active = self.tabs[session.active.min(self.tabs.len() - 1)].id;
+        self.w.active = self.w.tabs[session.active.min(self.w.tabs.len() - 1)].id;
 
         // `lurt.exe <url or search>` opens it in a new tab (e.g. as the default browser).
         let input = launch_input();
         if !input.is_empty() {
             let url = util::resolve_input(&input, &self.settings.search);
             // Reuse a blank start tab rather than leaving it behind.
-            let target = match self.tab(self.active) {
+            let target = match self.tab(self.w.active) {
                 Some(t) if t.url.is_empty() => t.id,
                 _ => {
                     let id = self.next_id;
                     self.next_id += 1;
-                    self.tabs.push(Tab::new(id, String::new(), String::new()));
+                    self.w.tabs.push(Tab::new(id, String::new(), String::new()));
                     id
                 }
             };
@@ -647,7 +884,7 @@ impl App {
                 t.url = url;
                 t.private = private;
             }
-            self.active = target;
+            self.w.active = target;
         }
     }
 
@@ -655,9 +892,13 @@ impl App {
         if bench() {
             return;
         }
-        let kept: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private).collect();
+        // All windows, oldest first; they come back as one window.
+        let mut windows: Vec<&Win> = std::iter::once(&self.w).chain(&self.others).collect();
+        windows.sort_by_key(|w| w.serial);
+        let front = windows.iter().find(|w| w.serial == self.front).map_or(self.w.active, |w| w.active);
+        let kept: Vec<&Tab> = windows.iter().flat_map(|w| &w.tabs).filter(|t| !t.private).collect();
         let tabs = kept.iter().map(|t| SessionTab { url: t.url.clone(), title: t.title.clone() }).collect();
-        let active = kept.iter().position(|t| t.id == self.active).unwrap_or(0);
+        let active = kept.iter().position(|t| t.id == front).unwrap_or(0);
         self.store.save_session(&Session { tabs, active });
     }
 
@@ -665,21 +906,27 @@ impl App {
     fn wake(&mut self, id: u32) {
         let vp = self.viewport();
         let theme = theme_of(&self.settings.theme);
-        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else { return };
-        if self.tabs[idx].view.is_some() || self.tabs[idx].url.is_empty() {
+        let Some(idx) = self.w.tabs.iter().position(|t| t.id == id) else { return };
+        if self.w.tabs[idx].view.is_some() || self.w.tabs[idx].url.is_empty() {
             return;
         }
-        let url = self.tabs[idx].url.clone();
-        let private = self.tabs[idx].private;
+        let url = self.w.tabs[idx].url.clone();
+        let private = self.w.tabs[idx].private;
         let s = &self.settings;
-        let edit = self.tabs[idx].editing;
+        let edit = self.w.tabs[idx].editing;
         // The editor is Lurt's own page: nothing to hide from it.
-        let script = if edit { None } else { privacy::page_script(s.gpc, s.fingerprint, self.seed) };
+        let script = (!edit).then(|| {
+            let mut js = privacy::page_script(s.gpc, s.fingerprint, self.seed).unwrap_or_default();
+            if s.yt_adblock {
+                js.push_str(extensions::YOUTUBE_JS);
+            }
+            js
+        });
         let view = tabs::create(
             id,
             ViewOpts { url: &url, bounds: vp, visible: false, theme, private, zoom: s.page_zoom, script, edit },
             &mut self.ctx,
-            &self.window,
+            &self.w.window,
             &self.proxy,
             &self.shield,
         );
@@ -693,7 +940,7 @@ impl App {
                 tabs::set_autofill(v, self.settings.save_passwords, self.settings.autofill);
             }
         }
-        let t = &mut self.tabs[idx];
+        let t = &mut self.w.tabs[idx];
         t.view = view;
         t.loading = t.view.is_some();
         t.blocked = 0;
@@ -709,7 +956,7 @@ impl App {
 
     /// The page has content: swap the skeleton for the real view.
     fn reveal(&mut self, id: u32) {
-        let active = id == self.active && !self.overlay;
+        let active = id == self.w.active && !self.w.overlay;
         let Some(t) = self.tab_mut(id) else { return };
         t.reveal_by = None;
         if t.shown {
@@ -727,7 +974,7 @@ impl App {
 
     fn reveal_due(&mut self) {
         let now = Instant::now();
-        let due: Vec<u32> = self.tabs.iter().filter(|t| t.reveal_by.is_some_and(|r| r <= now)).map(|t| t.id).collect();
+        let due: Vec<u32> = self.w.tabs.iter().filter(|t| t.reveal_by.is_some_and(|r| r <= now)).map(|t| t.id).collect();
         for id in due {
             self.reveal(id);
         }
@@ -735,7 +982,7 @@ impl App {
 
     /// Show the active tab's view if it is ready to be seen.
     fn show_active(&self) {
-        if let Some(t) = self.tab(self.active) {
+        if let Some(t) = self.tab(self.w.active) {
             if let (Some(v), true) = (&t.view, t.shown) {
                 let _ = v.set_visible(true);
                 let _ = v.focus();
@@ -764,18 +1011,18 @@ impl App {
         self.next_id += 1;
         tab.id = id;
         let pos = if next_to_active {
-            self.tabs.iter().position(|t| t.id == self.active).map_or(self.tabs.len(), |i| i + 1)
+            self.w.tabs.iter().position(|t| t.id == self.w.active).map_or(self.w.tabs.len(), |i| i + 1)
         } else {
-            self.tabs.len()
+            self.w.tabs.len()
         };
-        self.tabs.insert(pos, tab);
+        self.w.tabs.insert(pos, tab);
         self.activate(id);
         id
     }
 
     /// Open the editor on the PDF you're viewing, in a tab beside it.
     fn edit_pdf(&mut self) {
-        let Some(t) = self.tab(self.active).filter(|t| !t.editing && pdfedit::can_open(&t.url)) else { return };
+        let Some(t) = self.tab(self.w.active).filter(|t| !t.editing && pdfedit::can_open(&t.url)) else { return };
         let mut tab = Tab::new(0, t.url.clone(), format!("Edit · {}", pdfedit::file_name(&t.url)));
         tab.private = t.private;
         tab.editing = true;
@@ -796,15 +1043,15 @@ impl App {
 
     /// Quitting with unsaved PDF marks takes a second try too.
     fn may_quit(&mut self) -> bool {
-        let unsaved: Vec<u32> = self.tabs.iter().filter(|t| t.unsaved).map(|t| t.id).collect();
+        let unsaved: Vec<u32> = self.w.tabs.iter().filter(|t| t.unsaved).map(|t| t.id).collect();
         let warned = |t: &Tab| t.warned.is_some_and(|w| w.elapsed() < Duration::from_secs(8));
         if unsaved.iter().all(|id| self.tab(*id).is_some_and(warned)) {
             return true;
         }
-        for t in self.tabs.iter_mut().filter(|t| t.unsaved) {
+        for t in self.w.tabs.iter_mut().filter(|t| t.unsaved) {
             t.warned = Some(Instant::now());
         }
-        self.window.set_visible(true);
+        self.w.window.set_visible(true);
         self.activate(unsaved[0]);
         self.toast("Your PDF edits aren't saved. Close again to discard them");
         false
@@ -812,23 +1059,23 @@ impl App {
 
     /// Another launch of Lurt: come forward and open what it was given in a tab.
     fn open_external(&mut self, input: &str) {
-        glass::bring_forward(&self.window);
+        glass::bring_forward(&self.w.window);
         let url = util::resolve_input(input, &self.settings.search);
         if url.is_empty() {
             return;
         }
         // Leave whatever covers the page: a fullscreen video, Settings, a menu.
-        if self.fullscreen {
-            self.fullscreen = false;
-            self.window.set_fullscreen(None);
+        if self.w.fullscreen {
+            self.w.fullscreen = false;
+            self.w.window.set_fullscreen(None);
             self.layout();
         }
         self.send(json!({ "t": "external" }));
         // Reuse a blank tab you're on rather than leaving it behind.
         let private = self.settings.always_private;
-        match self.tab(self.active) {
+        match self.tab(self.w.active) {
             Some(t) if t.url.is_empty() && t.private == private => {
-                self.overlay = false;
+                self.w.overlay = false;
                 self.navigate(url);
             }
             _ => {
@@ -849,7 +1096,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let prev = self.active;
+        let prev = self.w.active;
         if let Some(t) = self.tab_mut(prev) {
             t.last_active = now;
         }
@@ -861,9 +1108,9 @@ impl App {
                 }
             }
         }
-        self.active = id;
-        self.overlay = false;
-        for t in &self.tabs {
+        self.w.active = id;
+        self.w.overlay = false;
+        for t in &self.w.tabs {
             if t.id != id {
                 if let Some(v) = &t.view {
                     let _ = v.set_visible(false);
@@ -887,19 +1134,16 @@ impl App {
         if !self.may_discard(id) {
             return;
         }
-        let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
-        let t = self.tabs.remove(i);
-        if !t.url.is_empty() && !t.private && !t.editing {
-            self.closed.push(t.url.clone());
-            if self.closed.len() > 25 {
-                self.closed.remove(0);
-            }
-        }
+        let Some(i) = self.w.tabs.iter().position(|t| t.id == id) else { return };
+        let t = self.w.tabs.remove(i);
+        self.remember_closed(&t);
         drop(t);
-        if self.tabs.is_empty() {
+        if self.w.tabs.is_empty() && !self.others.is_empty() {
+            self.close_window();
+        } else if self.w.tabs.is_empty() {
             self.new_tab(None, false);
-        } else if id == self.active {
-            let next = self.tabs[i.min(self.tabs.len() - 1)].id;
+        } else if id == self.w.active {
+            let next = self.w.tabs[i.min(self.w.tabs.len() - 1)].id;
             self.activate(next);
         } else {
             self.push_state();
@@ -907,9 +1151,9 @@ impl App {
     }
 
     fn cycle(&mut self, step: isize) {
-        let n = self.tabs.len() as isize;
-        if let Some(i) = self.tabs.iter().position(|t| t.id == self.active) {
-            let next = self.tabs[((i as isize + step).rem_euclid(n)) as usize].id;
+        let n = self.w.tabs.len() as isize;
+        if let Some(i) = self.w.tabs.iter().position(|t| t.id == self.w.active) {
+            let next = self.w.tabs[((i as isize + step).rem_euclid(n)) as usize].id;
             self.activate(next);
         }
     }
@@ -918,8 +1162,8 @@ impl App {
         if url.is_empty() {
             return;
         }
-        let id = self.active;
-        self.overlay = false;
+        let id = self.w.active;
+        self.w.overlay = false;
         // Going somewhere else from the editor keeps it, and your marks, where they are.
         if self.tab(id).is_some_and(|t| t.editing) {
             self.new_tab(Some(url), true);
@@ -950,7 +1194,7 @@ impl App {
             return;
         }
         // The start page needs no page view at all, so drop it to free memory.
-        let id = self.active;
+        let id = self.w.active;
         if !self.may_discard(id) {
             return;
         }
@@ -974,47 +1218,57 @@ impl App {
 
     /// Put background tabs to sleep after the configured idle time.
     fn tick(&mut self) {
-        if !self.ui_ready && self.started.elapsed() > Duration::from_secs(3) {
-            // The UI never reported in; show the window anyway rather than stay invisible.
-            if !bench() {
-                self.window.set_visible(true);
-            }
-            splash::dismiss();
-            self.ui_ready = true;
+        if self.started.elapsed() > Duration::from_secs(3) {
+            // A UI never reported in; show its window anyway rather than stay invisible.
+            self.each(|app| {
+                if !app.w.ui_ready {
+                    if !bench() {
+                        app.w.window.set_visible(true);
+                    }
+                    splash::dismiss();
+                    app.w.ui_ready = true;
+                }
+            });
         }
         if self.pruned_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             self.pruned_at = Some(Instant::now());
             self.store.prune_history(self.settings.history_days);
         }
+        self.each(App::sleep_idle);
+        self.refresh_rates();
+        self.save_session();
+    }
+
+    fn sleep_idle(&mut self) {
         let mins = self.settings.sleep_minutes;
-        if mins > 0 {
-            let limit = Duration::from_secs(u64::from(mins) * 60);
-            let mut slept = false;
-            for t in self.tabs.iter_mut() {
-                if t.id != self.active
-                    && !t.private
-                    && !t.editing
-                    && t.last_active.elapsed() > limit
-                    && t.view.as_ref().is_some_and(|v| !tabs::is_playing_audio(v))
-                {
-                    t.view = None;
-                    t.loading = false;
-                    t.shown = false;
-                    t.reveal_by = None;
-                    slept = true;
-                }
-            }
-            if slept {
-                self.push_state();
+        if mins == 0 {
+            return;
+        }
+        let limit = Duration::from_secs(u64::from(mins) * 60);
+        let mut slept = false;
+        for t in self.w.tabs.iter_mut() {
+            if t.id != self.w.active
+                && !t.private
+                && !t.editing
+                && t.last_active.elapsed() > limit
+                && t.view.as_ref().is_some_and(|v| !tabs::is_playing_audio(v))
+            {
+                t.view = None;
+                t.loading = false;
+                t.shown = false;
+                t.reveal_by = None;
+                slept = true;
             }
         }
-        self.save_session();
+        if slept {
+            self.push_state();
+        }
     }
 
     // ---- actions ----------------------------------------------------------------
 
     fn toggle_star(&mut self) {
-        let Some(t) = self.tab(self.active) else { return };
+        let Some(t) = self.tab(self.w.active) else { return };
         if t.url.is_empty() {
             return;
         }
@@ -1026,18 +1280,18 @@ impl App {
     /// The whole bookmarks bar, as flat folder and bookmark lists.
     fn send_bar(&self) {
         let (folders, items) = self.store.bar();
-        self.send(json!({ "t": "bar", "folders": folders, "items": items }));
+        self.broadcast(json!({ "t": "bar", "folders": folders, "items": items }));
     }
 
-    fn bookmarks_changed(&self) {
+    fn bookmarks_changed(&mut self) {
         self.send_bar();
-        self.send_list("bookmarks", "");
-        self.push_state();
+        self.broadcast(json!({ "t": "list", "kind": "bookmarks", "items": self.store.bookmarks() }));
+        self.each(|app| app.push_state());
     }
 
     /// What the shield blocked on the active page, grouped by domain, busiest first.
     fn send_shield_info(&self) {
-        let Some(t) = self.tab(self.active) else { return };
+        let Some(t) = self.tab(self.w.active) else { return };
         let mut groups: Vec<(String, u32, Vec<&'static str>)> = Vec::new();
         for (url, kind) in &t.blocked_log {
             let host = util::host_of(url);
@@ -1063,7 +1317,7 @@ impl App {
     }
 
     fn toggle_shield_for_site(&mut self) {
-        let host = self.tab(self.active).map(|t| util::host_of(&t.url)).unwrap_or_default();
+        let host = self.tab(self.w.active).map(|t| util::host_of(&t.url)).unwrap_or_default();
         if host.is_empty() {
             return;
         }
@@ -1096,71 +1350,82 @@ impl App {
             return;
         }
         let old = std::mem::replace(&mut self.settings, new);
+        self.shield.privacy.set(privacy_of(&self.settings));
+        *self.shield.downloads.borrow_mut() = download_prefs(&self.settings);
+        self.shield.enabled.set(self.settings.adblock);
+        *self.shield.allow.borrow_mut() = self.settings.adblock_allow.clone();
+        self.each(|app| app.apply_to_window(&old));
         let s = &self.settings;
-        if old.backdrop != s.backdrop || old.theme != s.theme {
-            self.backdrop = glass::apply(&self.window, &s.backdrop, is_dark(&s.theme));
-        }
-        if old.window_opacity != s.window_opacity {
-            glass::set_window_opacity(&self.window, s.window_opacity);
-        }
-        if old.page_zoom != s.page_zoom {
-            for v in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
-                tabs::set_zoom(v, s.page_zoom);
-                tabs::zoom_overlay(v, s.page_zoom);
-            }
-        }
-        if old.theme != s.theme {
-            let theme = theme_of(&s.theme);
-            let _ = self.chrome.set_theme(theme);
-            for t in &self.tabs {
-                if let Some(v) = &t.view {
-                    let _ = v.set_theme(theme);
-                }
-            }
-        }
-        if old.tracking != s.tracking {
-            tabs::set_tracking(&self.chrome, &s.tracking);
-            for t in self.tabs.iter().filter(|t| t.private) {
-                if let Some(v) = &t.view {
-                    tabs::set_tracking(v, &s.tracking);
-                }
-            }
-        }
-        self.shield.privacy.set(privacy_of(s));
-        *self.shield.downloads.borrow_mut() = download_prefs(s);
         if old.filter_lists != s.filter_lists {
             self.toast("Updating filter lists...");
             blocker::load(self.store.dir.clone(), true, s.filter_lists.clone(), self.proxy.clone());
         }
         let restart = old.share_processes != s.share_processes || old.webrtc_protect != s.webrtc_protect || old.doh != s.doh;
-        let rescript = old.gpc != s.gpc || old.fingerprint != s.fingerprint;
-        if old.save_passwords != s.save_passwords || old.autofill != s.autofill {
-            for t in &self.tabs {
-                if let Some(v) = &t.view {
-                    tabs::set_autofill(v, s.save_passwords, s.autofill);
-                }
-            }
-        }
-        self.shield.enabled.set(s.adblock);
-        *self.shield.allow.borrow_mut() = s.adblock_allow.clone();
-        if old.rounded_pages != s.rounded_pages || old.radius != s.radius {
-            self.layout_tabs();
-        }
         if old.history_days != s.history_days && s.history_days > 0 {
             let n = self.store.prune_history(s.history_days);
             if n > 0 {
                 self.toast(&format!("Deleted {n} old history entries"));
             }
         }
-        if rescript {
-            self.reload_views();
-        }
         if restart {
             self.toast("Restart Lurt to apply this");
         }
         self.store.save_settings(&self.settings);
         self.send_settings();
-        self.push_state();
+        self.refresh_rates();
+        self.each(|app| app.push_state());
+    }
+
+    /// The part of a settings change that touches the current window and its pages.
+    fn apply_to_window(&mut self, old: &Settings) {
+        let s = &self.settings;
+        if old.backdrop != s.backdrop || old.theme != s.theme {
+            self.backdrop = glass::apply(&self.w.window, &s.backdrop, is_dark(&s.theme));
+        }
+        if old.window_opacity != s.window_opacity {
+            glass::set_window_opacity(&self.w.window, s.window_opacity);
+        }
+        if old.page_zoom != s.page_zoom {
+            for v in self.w.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                tabs::set_zoom(v, s.page_zoom);
+                tabs::zoom_overlay(v, s.page_zoom);
+            }
+        }
+        if old.theme != s.theme {
+            let theme = theme_of(&s.theme);
+            let _ = self.w.chrome.set_theme(theme);
+            for t in &self.w.tabs {
+                if let Some(v) = &t.view {
+                    let _ = v.set_theme(theme);
+                }
+            }
+        }
+        if old.tracking != s.tracking {
+            tabs::set_tracking(&self.w.chrome, &s.tracking);
+            for t in self.w.tabs.iter().filter(|t| t.private) {
+                if let Some(v) = &t.view {
+                    tabs::set_tracking(v, &s.tracking);
+                }
+            }
+        }
+        let rescript = old.gpc != s.gpc
+            || old.fingerprint != s.fingerprint
+            || old.yt_adblock != s.yt_adblock
+            || (old.currency, &old.currency_to) != (s.currency, &s.currency_to)
+            || (old.translate, &old.translate_to, old.translate_auto) != (s.translate, &s.translate_to, s.translate_auto);
+        if old.save_passwords != s.save_passwords || old.autofill != s.autofill {
+            for t in &self.w.tabs {
+                if let Some(v) = &t.view {
+                    tabs::set_autofill(v, s.save_passwords, s.autofill);
+                }
+            }
+        }
+        if old.rounded_pages != s.rounded_pages || old.radius != s.radius {
+            self.layout_tabs();
+        }
+        if rescript {
+            self.reload_views();
+        }
     }
 
     /// The download folder you chose, or the Windows Downloads folder.
@@ -1184,25 +1449,25 @@ impl App {
             })
             .collect();
         let dir = self.download_dir().to_string_lossy().into_owned();
-        self.send(json!({ "t": "downloads", "list": list, "dir": dir }));
+        self.broadcast(json!({ "t": "downloads", "list": list, "dir": dir }));
     }
 
     fn remember_icon(&mut self, host: &str, url: &str) {
         if self.store.set_icon(host, url) {
-            self.send(json!({ "t": "icon", "host": host, "url": url }));
+            self.broadcast(json!({ "t": "icon", "host": host, "url": url }));
         }
     }
 
     /// Recreate page views (for settings baked into them): background tabs reload when
     /// you switch to them, the current one now. Private tabs keep theirs.
     fn reload_views(&mut self) {
-        for t in self.tabs.iter_mut().filter(|t| !t.private && !t.editing && t.view.is_some()) {
+        for t in self.w.tabs.iter_mut().filter(|t| !t.private && !t.editing && t.view.is_some()) {
             t.view = None;
             t.loading = false;
             t.shown = false;
             t.reveal_by = None;
         }
-        self.wake(self.active);
+        self.wake(self.w.active);
         self.show_active();
     }
 
@@ -1216,11 +1481,11 @@ impl App {
             self.exit_clear = Some(Instant::now());
             return;
         }
-        self.window.set_visible(false);
+        self.w.window.set_visible(false);
         self.exit_clear = Some(Instant::now() + Duration::from_secs(4));
         let p = self.proxy.clone();
         tabs::clear_data(
-            &self.chrome,
+            &self.w.chrome,
             tabs::site_data(),
             move || {
                 let _ = p.send_event(Ev::Cleared);
@@ -1228,10 +1493,29 @@ impl App {
         );
     }
 
+    /// Fetch exchange rates for the currency converter, at most hourly.
+    fn refresh_rates(&mut self) {
+        if self.settings.currency && self.rates_at.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+            self.rates_at = Some(Instant::now());
+            extensions::load_rates(self.store.dir.clone(), self.proxy.clone());
+        }
+    }
+
+    /// Run the extensions that work on a loaded page. Running them twice does nothing.
+    fn run_extensions(&self, id: u32) {
+        let Some(t) = self.tab(id).filter(|t| !t.editing) else { return };
+        let Some(view) = &t.view else { return };
+        let js = extensions::page_scripts(&self.settings, self.rates.as_deref(), t.private);
+        if !js.is_empty() {
+            let _ = view.evaluate_script(&js);
+        }
+    }
+
     /// Inject cosmetic ad filters and the user's site mods once a page's DOM is ready.
     fn inject_page(&self, id: u32) {
         let Some(view) = self.tab(id).and_then(|t| t.view.as_ref()) else { return };
         tabs::zoom_overlay(view, self.settings.page_zoom);
+        self.run_extensions(id);
         let url = view.url().unwrap_or_default();
         let host = util::host_of(&url);
         let mut css = String::new();
@@ -1270,7 +1554,7 @@ impl App {
             "ctrl+shift+n" => {
                 self.open_tab(None, false, true);
             }
-            "ctrl+w" => self.close_tab(self.active),
+            "ctrl+w" => self.close_tab(self.w.active),
             "ctrl+l" | "alt+d" | "f6" => self.focus_address(),
             "ctrl+tab" => self.cycle(1),
             "ctrl+shift+tab" => self.cycle(-1),
@@ -1292,8 +1576,8 @@ impl App {
             }
             _ => {
                 if let Some(n) = k.strip_prefix("ctrl+").and_then(|d| d.parse::<usize>().ok()) {
-                    let idx = if n == 9 { self.tabs.len() - 1 } else { n - 1 };
-                    if let Some(t) = self.tabs.get(idx) {
+                    let idx = if n == 9 { self.w.tabs.len() - 1 } else { n - 1 };
+                    if let Some(t) = self.w.tabs.get(idx) {
                         let id = t.id;
                         self.activate(id);
                     }
@@ -1305,8 +1589,16 @@ impl App {
     // ---- events -----------------------------------------------------------------
 
     fn on_event(&mut self, ev: Ev) {
+        if let Some(id) = ev.tab() {
+            self.focus_tab(id);
+        }
         match ev {
-            Ev::Chrome(raw) => self.on_chrome(&raw),
+            Ev::Chrome(serial, raw) => {
+                // A window that was just closed may still have messages queued.
+                if self.focus_where(|w| w.serial == serial) {
+                    self.on_chrome(&raw);
+                }
+            }
             Ev::Page(id, raw) => self.on_page(id, &raw),
             Ev::Title(id, title) => {
                 if let Some(t) = self.tab_mut(id) {
@@ -1397,7 +1689,7 @@ impl App {
                 // Only the page you're looking at can be zoomed by you; other tabs report
                 // the zoom Lurt just gave them.
                 let percent = percent.clamp(25, 500);
-                if id == self.active && percent != self.settings.page_zoom {
+                if id == self.w.active && percent != self.settings.page_zoom {
                     let mut s = self.settings.clone();
                     s.page_zoom = percent;
                     self.apply_settings(s);
@@ -1415,11 +1707,31 @@ impl App {
                 }
             }
             Ev::Cleared => self.exit_cleared = true,
-            Ev::External(input) => self.open_external(&input),
+            Ev::External(input) => {
+                let front = self.front;
+                self.focus_where(|w| w.serial == front);
+                self.open_external(&input);
+            }
             Ev::FoundIcon(host, url) => self.remember_icon(&host, &url),
+            Ev::Rates(rates) => {
+                self.rates = Some(rates);
+                // Pages that loaded before the rates arrived.
+                self.each(|app| {
+                    let ids: Vec<u32> = app.w.tabs.iter().filter(|t| t.view.is_some() && !t.loading).map(|t| t.id).collect();
+                    for id in ids {
+                        app.run_extensions(id);
+                    }
+                });
+            }
+            Ev::Translated(id, request, answer) => {
+                self.translating = self.translating.saturating_sub(1);
+                if let Some(v) = self.tab(id).and_then(|t| t.view.as_ref()) {
+                    let _ = v.evaluate_script(&format!("window.__lurtTr&&__lurtTr.reply({request},{answer})"));
+                }
+            }
             Ev::DlStart { tab, dl, mut path, url, total, ask, open } => {
                 if ask {
-                    match dialogs::save_file(self.window.hwnd() as isize, &path) {
+                    match dialogs::save_file(self.w.window.hwnd() as isize, &path) {
                         Some(p) => {
                             tabs::finish_ask(dl, Some(&p));
                             path = p;
@@ -1479,7 +1791,7 @@ impl App {
                     tabs::forget_download(dl);
                     let saved = self.pdf_saves.iter().position(|s| s.0 == dl).map(|i| self.pdf_saves.remove(i).1);
                     if state == "done" {
-                        if let Some(v) = saved.and_then(|id| self.tabs.iter().find(|t| t.id == id)).and_then(|t| t.view.as_ref()) {
+                        if let Some(v) = saved.and_then(|id| std::iter::once(&self.w).chain(&self.others).flat_map(|w| &w.tabs).find(|t| t.id == id)).and_then(|t| t.view.as_ref()) {
                             let _ = v.evaluate_script("window.lurtSaved&&lurtSaved()");
                         }
                         d.recv = d.total.max(d.recv);
@@ -1504,9 +1816,9 @@ impl App {
                 }
             }
             Ev::Fullscreen(id, on) => {
-                if id == self.active {
-                    self.fullscreen = on;
-                    self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+                if id == self.w.active {
+                    self.w.fullscreen = on;
+                    self.w.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
                     self.layout();
                     self.push_state();
                 }
@@ -1519,7 +1831,7 @@ impl App {
                 }
             }
             Ev::Snapshot(id, bytes, false) => {
-                if self.overlay && id == self.active {
+                if self.w.overlay && id == self.w.active {
                     let snap = if bytes.is_empty() {
                         Value::Null
                     } else {
@@ -1548,14 +1860,14 @@ impl App {
                     self.accounts = list;
                     self.offer_import(&new);
                 }
-                self.send(json!({ "t": "account", "accounts": self.accounts, "ok": err.is_none(), "err": err }));
+                self.broadcast(json!({ "t": "account", "accounts": self.accounts, "ok": err.is_none(), "err": err }));
             }
             Ev::SignedOut => {
                 self.accounts.clear();
                 self.toast("Signed out of Google");
-                self.send(json!({ "t": "account", "accounts": self.accounts, "ok": true }));
+                self.broadcast(json!({ "t": "account", "accounts": self.accounts, "ok": true }));
                 // Reload open Google pages so they show you signed out too.
-                for t in &self.tabs {
+                for t in std::iter::once(&self.w).chain(&self.others).flat_map(|w| &w.tabs) {
                     if let Some(v) = &t.view {
                         let h = util::host_of(&t.url);
                         if h == "google.com" || h.ends_with(".google.com") || h.ends_with("youtube.com") {
@@ -1566,7 +1878,7 @@ impl App {
                 self.account_at = Some(Instant::now() + Duration::from_millis(500));
             }
             Ev::FavData(host, data) => {
-                self.send(json!({ "t": "favData", "host": host, "data": data }));
+                self.broadcast(json!({ "t": "favData", "host": host, "data": data }));
             }
             Ev::ImportedShortcuts(list) => {
                 // Add them to the start page favourites, skipping sites already pinned.
@@ -1613,13 +1925,13 @@ impl App {
                     }
                 }
             }
-            "key" if id == self.active => {
+            "key" if id == self.w.active => {
                 let k = m["k"].as_str().unwrap_or("").to_string();
                 self.shortcut(&k);
             }
             // The Edit button on the PDF viewer's toolbar.
-            "editPdf" if id == self.active => self.edit_pdf(),
-            "down" if id == self.active => self.send(json!({ "t": "pageDown" })),
+            "editPdf" if id == self.w.active => self.edit_pdf(),
+            "down" if id == self.w.active => self.send(json!({ "t": "pageDown" })),
             "fav" if !self.tab(id).is_some_and(|t| t.editing) => {
                 let u = m["u"].as_str().unwrap_or("");
                 if u.len() < 2048 && (u.starts_with("https://") || u.starts_with("http://")) {
@@ -1637,6 +1949,20 @@ impl App {
                     self.push_state();
                 }
             }
+            // The translator asking for a batch of the page's text. Only while it's on, and
+            // in small amounts: any website can post this.
+            "tr" if self.settings.translate && self.translating < 8 => {
+                let Some(request) = m["id"].as_u64() else { return };
+                let texts: Vec<String> = m["q"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                if texts.is_empty() || texts.len() > 60 || texts.iter().map(String::len).sum::<usize>() > 32 * 1024 {
+                    return;
+                }
+                self.translating += 1;
+                extensions::translate(id, request, texts, self.settings.translate_to.clone(), self.proxy.clone());
+            }
             "dom" => {
                 mark("page: DOM ready");
                 self.inject_page(id);
@@ -1649,25 +1975,30 @@ impl App {
     fn on_chrome(&mut self, raw: &str) {
         let Ok(m) = serde_json::from_str::<Value>(raw) else { return };
         let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
-        let id = m["id"].as_u64().map(|v| v as u32).unwrap_or(self.active);
+        let id = m["id"].as_u64().map(|v| v as u32).unwrap_or(self.w.active);
         match s("t").as_str() {
             "ready" => {
-                self.ui_ready = true;
+                self.w.ui_ready = true;
                 self.send_settings();
                 self.send(json!({ "t": "mods", "css": self.store.ui_mods() }));
                 self.push_state();
                 self.send_bar();
+                // A window opened later needs what the first one learned along the way.
+                if !self.others.is_empty() {
+                    self.send(json!({ "t": "account", "accounts": self.accounts, "ok": true }));
+                    self.send_downloads();
+                }
                 mark("UI ready (first paint done)");
                 // Safety net: never leave the skeleton up if the "painted" signal is lost.
-                let p = self.proxy.clone();
+                let (p, serial) = (self.proxy.clone(), self.w.serial);
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(1500));
-                    let _ = p.send_event(Ev::Chrome(r#"{"t":"painted"}"#.into()));
+                    let _ = p.send_event(Ev::Chrome(serial, r#"{"t":"painted"}"#.into()));
                 });
-                if !bench() && !self.window.is_visible() {
-                    self.window.set_visible(true);
+                if !bench() && !self.w.window.is_visible() {
+                    self.w.window.set_visible(true);
                 }
-                let active = self.active;
+                let active = self.w.active;
                 if self.tab(active).is_some_and(|t| t.url.is_empty()) {
                     self.focus_address();
                 } else {
@@ -1677,8 +2008,8 @@ impl App {
             "insets" => {
                 let f = |k: &str| m[k].as_f64().unwrap_or(0.0);
                 let ins = Insets { t: f("top"), r: f("right"), b: f("bottom"), l: f("left") };
-                if ins != self.insets {
-                    self.insets = ins;
+                if ins != self.w.insets {
+                    self.w.insets = ins;
                     self.layout_tabs();
                 }
             }
@@ -1687,10 +2018,17 @@ impl App {
                 self.new_tab(url, false);
             }
             "close" => self.close_tab(id),
+            // Moved after this event, when a window can be made.
+            "tearOff" => {
+                ghost::hide();
+                self.detach = Some(id);
+            }
+            "tearMove" => self.show_ghost(id),
+            "tearEnd" => ghost::hide(),
             "activate" => self.activate(id),
             "hole" => {
                 let r: Vec<f64> = m["r"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-                self.hole = <[f64; 5]>::try_from(r).ok();
+                self.w.hole = <[f64; 5]>::try_from(r).ok();
                 self.layout_tabs();
             }
             // Volume and/or mute for one tab.
@@ -1711,7 +2049,7 @@ impl App {
             "tabOrder" => {
                 let ids: Vec<u64> = m["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
                 // Tabs the UI didn't list (opened while dragging) go to the end.
-                self.tabs.sort_by_key(|t| ids.iter().position(|&i| i == u64::from(t.id)).unwrap_or(ids.len()));
+                self.w.tabs.sort_by_key(|t| ids.iter().position(|&i| i == u64::from(t.id)).unwrap_or(ids.len()));
                 self.push_state();
                 self.save_session();
             }
@@ -1746,35 +2084,35 @@ impl App {
                     Some(v) => {
                         let _ = v.reload();
                     }
-                    None => self.wake(self.active),
+                    None => self.wake(self.w.active),
                 },
                 "home" => self.go_home(),
                 _ => {}
             },
             "win" => match s("a").as_str() {
-                "min" => self.window.set_minimized(true),
+                "min" => self.w.window.set_minimized(true),
                 "max" => {
-                    if self.window.is_maximized() {
-                        self.window.set_maximized(false);
+                    if self.w.window.is_maximized() {
+                        self.w.window.set_maximized(false);
                     } else {
-                        let on = self.zoom.is_none();
+                        let on = self.w.zoom.is_none();
                         self.set_zoom(on);
                     }
                 }
-                "close" => self.quit = true,
+                "close" => self.close_or_quit(),
                 "drag" => {
                     // Dragging a maximized window restores it under the cursor first.
-                    if let Some((_, size)) = self.zoom.take() {
-                        let pos = self.window.outer_position().unwrap_or_default();
-                        let width = self.window.outer_size().width.max(1);
+                    if let Some((_, size)) = self.w.zoom.take() {
+                        let pos = self.w.window.outer_position().unwrap_or_default();
+                        let width = self.w.window.outer_size().width.max(1);
                         let (cx, _) = glass::cursor();
                         let frac = f64::from(cx - pos.x) / f64::from(width);
                         let x = cx - (frac * f64::from(size.width)) as i32;
-                        self.window.set_inner_size(size);
-                        self.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, pos.y));
+                        self.w.window.set_inner_size(size);
+                        self.w.window.set_outer_position(tao::dpi::PhysicalPosition::new(x, pos.y));
                         self.push_state();
                     }
-                    let _ = self.window.drag_window();
+                    let _ = self.w.window.drag_window();
                 }
                 "resize" => {
                     let d = match s("d").as_str() {
@@ -1787,30 +2125,30 @@ impl App {
                         "se" => ResizeDirection::SouthEast,
                         _ => ResizeDirection::SouthWest,
                     };
-                    let _ = self.window.drag_resize_window(d);
+                    let _ = self.w.window.drag_resize_window(d);
                 }
                 _ => {}
             },
             "overlay" => {
                 if m["shown"].as_bool() == Some(true) {
                     // The UI is now showing the snapshot, so the live page can hide.
-                    if self.overlay {
+                    if self.w.overlay {
                         if let Some(v) = self.active_view() {
                             let _ = v.set_visible(false);
                         }
                         // Hiding the page must not take keyboard focus from the address bar.
-                        let _ = self.chrome.focus();
+                        let _ = self.w.chrome.focus();
                     }
                     return;
                 }
-                self.overlay = m["open"].as_bool().unwrap_or(false);
-                if self.overlay {
-                    let ready = self.tab(self.active).is_some_and(|t| t.shown);
+                self.w.overlay = m["open"].as_bool().unwrap_or(false);
+                if self.w.overlay {
+                    let ready = self.tab(self.w.active).is_some_and(|t| t.shown);
                     match self.active_view().filter(|_| ready) {
-                        Some(v) => tabs::snapshot(v, self.active, self.proxy.clone(), false),
+                        Some(v) => tabs::snapshot(v, self.w.active, self.proxy.clone(), false),
                         None => self.send(json!({ "t": "overlay", "snap": null })),
                     }
-                } else if let Some(t) = self.tab(self.active) {
+                } else if let Some(t) = self.tab(self.w.active) {
                     if let (Some(v), true) = (&t.view, t.shown) {
                         let _ = v.set_visible(true);
                         if m["focusPage"].as_bool() == Some(true) {
@@ -1824,7 +2162,7 @@ impl App {
             "shieldInfo" => self.send_shield_info(),
             "winOpacity" => {
                 let v = m["v"].as_u64().unwrap_or(100).min(100) as u8;
-                glass::set_window_opacity(&self.window, v);
+                glass::set_window_opacity(&self.w.window, v);
             }
             "list" => self.send_list(&s("kind"), &s("q")),
             "suggest" => {
@@ -1840,7 +2178,7 @@ impl App {
                 self.send(json!({ "t": "account", "accounts": self.accounts, "ok": true }));
                 self.account_at = Some(Instant::now());
             }
-            "signOut" => account::sign_out(&self.chrome, self.proxy.clone()),
+            "signOut" => account::sign_out(&self.w.chrome, self.proxy.clone()),
             "dataInfo" => {
                 let (bookmarks, folders, history) = self.store.counts();
                 let size = |p: std::path::PathBuf| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
@@ -1935,11 +2273,12 @@ impl App {
                     return;
                 }
                 // Cookies, cache, passwords, autofill and site data of the whole profile.
-                let _ = self.chrome.clear_all_browsing_data();
+                let _ = self.w.chrome.clear_all_browsing_data();
                 self.store.wipe();
                 self.closed.clear();
-                // Close every tab and start over with one new tab.
-                let old: Vec<u32> = self.tabs.iter().map(|t| t.id).collect();
+                // Close every window and tab, and start over with one new tab.
+                self.others.clear();
+                let old: Vec<u32> = self.w.tabs.iter().map(|t| t.id).collect();
                 self.new_tab(None, false);
                 for id in old {
                     self.close_tab(id);
@@ -1956,7 +2295,7 @@ impl App {
             "clearData" => {
                 // Not passwords or autofill: those have their own switch.
                 tabs::clear_data(
-                    &self.chrome,
+                    &self.w.chrome,
                     tabs::site_data(),
                     || {},
                 );
@@ -1995,7 +2334,7 @@ impl App {
             }
             "dlPickDir" => {
                 let start = self.download_dir().to_string_lossy().into_owned();
-                if let Some(dir) = dialogs::pick_folder(self.window.hwnd() as isize, &start) {
+                if let Some(dir) = dialogs::pick_folder(self.w.window.hwnd() as isize, &start) {
                     let mut s = self.settings.clone();
                     s.download_dir = dir;
                     self.apply_settings(s);
@@ -2057,7 +2396,7 @@ impl App {
                 blocker::load(self.store.dir.clone(), true, self.settings.filter_lists.clone(), self.proxy.clone());
             }
             "reloadMods" => {
-                self.send(json!({ "t": "mods", "css": self.store.ui_mods() }));
+                self.broadcast(json!({ "t": "mods", "css": self.store.ui_mods() }));
                 if let Some(v) = self.active_view() {
                     let _ = v.reload();
                 }
@@ -2190,6 +2529,31 @@ impl App {
             }
             "key" => self.shortcut(&s("k")),
             _ => {}
+        }
+    }
+}
+
+impl Ev {
+    /// The tab an event is about, if it's about one.
+    fn tab(&self) -> Option<u32> {
+        match *self {
+            Ev::Page(id, _)
+            | Ev::Title(id, _)
+            | Ev::Load(id, ..)
+            | Ev::Source(id, _)
+            | Ev::History(id)
+            | Ev::Favicon(id, ..)
+            | Ev::Audio(id, _)
+            | Ev::NewTab(id, _)
+            | Ev::Zoom(id, _)
+            | Ev::Redirect(id, _)
+            | Ev::Translated(id, ..)
+            | Ev::Blocked(id, ..)
+            | Ev::Fullscreen(id, _)
+            | Ev::Snapshot(id, ..)
+            | Ev::DlStart { tab: id, .. }
+            | Ev::DlBlocked { tab: id, .. } => Some(id),
+            _ => None,
         }
     }
 }

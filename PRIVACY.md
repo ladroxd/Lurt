@@ -19,6 +19,8 @@ Importing from another browser reads that browser's bookmarks and history on you
 - **Site icons:** Lurt may request a site's icon or home page to show it on the start page, bookmarks and loading screen.
 - **Google, if you sign in to Google in Lurt:** Lurt asks `accounts.google.com`, with your Google cookies, which accounts are signed in, to show your name and photo. Nothing is sent anywhere else.
 - **Secure DNS**, only if you turn it on: lookups go to the provider you pick.
+- **Google Translate** (`translate.googleapis.com`), only if you turn the translator on: the text of a page you translate is sent there. With "Translate automatically" on, that happens for every page in another language, except in private tabs, where you press the button.
+- **Exchange rates** (`open.er-api.com`), only if you turn the currency converter on: Lurt downloads the day's rates. Nothing about you or the page is sent.
 
 ## The engine
 

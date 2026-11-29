@@ -248,21 +248,30 @@ $('#tablist').addEventListener('mousedown', (e) => {
   // drag short. preventDefault stops the icon being dragged as a picture.
   e.preventDefault();
   if (document.activeElement === box) box.blur();
-  tabDrag = { el, id, x: e.clientX, grab: e.clientX - el.getBoundingClientRect().left, on: false };
+  tabDrag = { el, id, x: e.clientX, y: e.clientY, grab: e.clientX - el.getBoundingClientRect().left, on: false };
 });
 $('#tablist').addEventListener('dragstart', (e) => e.preventDefault());
 // Drag a tab along the strip: it follows the pointer and the others slide out of its way.
+// Pulled away from the strip and let go, it moves to a window of its own, or to the window
+// whose strip it lands on.
 let tabDrag = null;
 addEventListener('mousemove', (e) => {
   const d = tabDrag; if (!d) return;
   if (!(e.buttons & 1) || !d.el.isConnected) { endTabDrag(); return; }
   if (!d.on) {
-    if (Math.abs(e.clientX - d.x) < 5) return;
+    if (Math.abs(e.clientX - d.x) < 5 && Math.abs(e.clientY - d.y) < 5) return;
     d.on = true;
     d.el.classList.add('dragging');
   }
   const list = $('#tablist');
   const box = list.getBoundingClientRect();
+  const was = d.out;
+  d.out = e.clientY > box.bottom + 28 || e.clientY < box.top - 28 || e.clientX < -12 || e.clientX > innerWidth + 12;
+  d.el.classList.toggle('torn', d.out);
+  document.body.classList.toggle('tearing', d.out);
+  // Rust draws the tab under the pointer: this page can't, outside its window.
+  if (d.out) { send({ t: 'tearMove', id: d.id }); return; }
+  if (was) send({ t: 'tearEnd' });
   const w = d.el.offsetWidth;
   const left = Math.max(box.left, Math.min(e.clientX - d.grab, box.right - w));
   // Layout positions (offsetLeft) ignore the slide animations still running.
@@ -286,8 +295,10 @@ function endTabDrag() {
   tabDrag = null;
   const activate = () => { if (d.el.isConnected && d.id !== S.active) send({ t: 'activate', id: d.id }); };
   if (!d.on) { activate(); return; }
-  d.el.classList.remove('dragging');
+  d.el.classList.remove('dragging', 'torn');
+  document.body.classList.remove('tearing');
   d.el.style.transform = '';
+  if (d.out) { renderTabs(); send({ t: 'tearOff', id: d.id }); return; }
   const ids = [...$('#tablist').children].map((x) => +x.dataset.id);
   S.tabs.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
   renderTabs();
@@ -295,6 +306,13 @@ function endTabDrag() {
   activate();
 }
 addEventListener('mouseup', endTabDrag);
+// Alt+Tab and the like take the mouse away mid-drag: put the tab back.
+addEventListener('blur', () => {
+  if (!tabDrag?.out) return;
+  tabDrag.out = false;
+  send({ t: 'tearEnd' });
+  endTabDrag();
+});
 $('#tablist').addEventListener('click', (e) => {
   const snd = e.target.closest('.snd');
   if (snd) { toggleMute(+snd.closest('.tab').dataset.id); return; }
@@ -1507,6 +1525,13 @@ const F = {
   tracking: { k: 'tracking', label: 'Tracking prevention', desc: 'Built into the engine; Strict may break some sites', type: 'select', opts: [['strict', 'Strict'], ['balanced', 'Balanced'], ['basic', 'Basic'], ['off', 'Off']] },
   updateLists: { type: 'buttons', items: [['updateLists', 'refresh', 'Update filter lists']] },
 };
+// Keep in step with `LANGS` in extensions.rs.
+const LANGS = [['en', 'English'], ['fr', 'French'], ['es', 'Spanish'], ['de', 'German'], ['it', 'Italian'], ['pt', 'Portuguese'], ['nl', 'Dutch'], ['ar', 'Arabic'],
+  ['ru', 'Russian'], ['tr', 'Turkish'], ['pl', 'Polish'], ['sv', 'Swedish'], ['zh-CN', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['hi', 'Hindi']];
+const MONEY = [['USD', 'US dollar'], ['EUR', 'Euro'], ['GBP', 'British pound'], ['MAD', 'Moroccan dirham'], ['CAD', 'Canadian dollar'], ['AUD', 'Australian dollar'],
+  ['CHF', 'Swiss franc'], ['JPY', 'Japanese yen'], ['CNY', 'Chinese yuan'], ['INR', 'Indian rupee'], ['AED', 'UAE dirham'], ['SAR', 'Saudi riyal'], ['TRY', 'Turkish lira'],
+  ['SEK', 'Swedish krona'], ['NOK', 'Norwegian krone'], ['DKK', 'Danish krone'], ['PLN', 'Polish zloty'], ['BRL', 'Brazilian real'], ['MXN', 'Mexican peso'], ['EGP', 'Egyptian pound']]
+  .map(([c, n]) => [c, `${c} · ${n}`]);
 const SECTIONS = [
   { id: 'account', icon: 'user', title: 'Account', groups: [
     ['Google account', [{ type: 'account', label: 'Google account', kw: 'profile sign in sign out gmail switch' }]],
@@ -1589,6 +1614,18 @@ const SECTIONS = [
     ['Clear browsing data', [
       { type: 'buttons', items: [['clearHistory', 'trash', 'Clear history', true], ['clearData', 'trash', 'Clear cookies & cache', true]] },
       { type: 'wipe', label: 'Delete all browser data', kw: 'clear reset erase wipe everything passwords bookmarks history' },
+    ]],
+  ] },
+  { id: 'extensions', icon: 'sparkle', title: 'Extensions', groups: [
+    ['YouTube', [{ k: 'yt_adblock', label: 'YouTube ad blocker', desc: 'Removes video ads and ads on the page. Reloads open tabs', type: 'toggle', kw: 'youtube adblock ads video skip' }]],
+    ['Currency converter', [
+      { k: 'currency', label: 'Convert prices', desc: 'Writes the price in your currency after each price on a page. Daily rates from exchangerate-api.com. Reloads open tabs', type: 'toggle', kw: 'currency money exchange rate dollar euro' },
+      { k: 'currency_to', label: 'Convert to', type: 'select', opts: MONEY, kw: 'currency usd' },
+    ]],
+    ['Translator', [
+      { k: 'translate', label: 'Translate pages', desc: 'Adds a Translate button to pages in other languages. The page text you translate is sent to Google Translate. Reloads open tabs', type: 'toggle', kw: 'translate translation language google' },
+      { k: 'translate_to', label: 'Translate into', type: 'select', opts: LANGS, kw: 'language' },
+      { k: 'translate_auto', label: 'Translate automatically', desc: 'Sends the text of every page in another language to Google without asking, including pages you are signed in to. Private tabs always ask', type: 'toggle', kw: 'auto translate' },
     ]],
   ] },
   { id: 'downloads', icon: 'download', title: 'Downloads', groups: [
@@ -2247,11 +2284,13 @@ function renderAcctPop() {
       `<div class="acts">` +
       `<button data-ga="choose">${icon('users')}Switch account</button>` +
       `<button data-ga="add">${icon('plus')}Add another account</button>` +
+      `<button data-ga="private">${icon('mask')}New private tab</button>` +
       `<button data-ga="settings">${icon('gear')}Account & data in Settings</button>` +
       `<button data-ga="out" class="danger">${icon('logout')}Sign out of Google</button></div>`
     : `<div class="me">${avatar(null, 64)}<b>Not signed in</b><small>Sign in to Google to use Gmail, YouTube and other Google sites signed in, and see your account here.</small>` +
       `<button class="btn primary" data-ga="signIn">Sign in to Google</button></div>` +
-      `<div class="acts"><button data-ga="settings">${icon('gear')}Account & data in Settings</button></div>`;
+      `<div class="acts"><button data-ga="private">${icon('mask')}New private tab</button>` +
+      `<button data-ga="settings">${icon('gear')}Account & data in Settings</button></div>`;
 }
 function placeAcct() {
   const r = acctBtn.getBoundingClientRect();
@@ -2281,6 +2320,7 @@ function googleAction(ga) {
     send({ t: 'signOut' }); closeAcct(false); return;
   }
   if (ga === 'settings') { closeAcct(false); openSettings('account'); return; }
+  if (ga === 'private') { closeAcct(false); closeSettings(); send({ t: 'newPrivate' }); return; }
   if (GOOGLE[ga]) { closeAcct(false); closeSettings(); send({ t: 'open', url: GOOGLE[ga], newTab: true }); }
 }
 document.addEventListener('click', (e) => { const b = e.target.closest('#settings [data-ga]'); if (b) googleAction(b.dataset.ga); });

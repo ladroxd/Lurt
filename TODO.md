@@ -4,6 +4,10 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 ## Next
 
+- [ ] **AI companion (the big next feature).** A button between the address box and the shield and download buttons that opens a helper beside the page. Connect your own AI account: Claude, ChatGPT, Gemini, GitHub Copilot or another. Off until you set it up.
+  - Decide per provider how to connect: its official website in the side panel (works with a normal subscription) or an API key (billed separately, needed to let the helper read the page through Lurt). Check what each provider's terms allow.
+  - Send page text only when you ask, show what is sent, never from private tabs without asking, and keep keys encrypted with Windows (DPAPI).
+  - Switch between connected providers from the panel; update `PRIVACY.md`.
 - [ ] **Different profiles.** Start making separate browser profiles, each with its own cookies and sign-ins, history, bookmarks, passwords and settings, with a way to create, switch, rename and delete them.
 
 ## Release
@@ -55,7 +59,7 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 - [ ] **Built-in: Screenshot tool.** Capture the visible page, the full scrolling page or a selected area, then draw on it, blur parts out and copy or save it.
 - [ ] **Built-in: Picture-in-picture.** A button on any video to pop it out into a small always-on-top window.
 - [ ] **Built-in: Dark mode for every site.** Darkens sites that have no dark theme, with a per-site switch.
-- [ ] **Built-in: Translate page.** Translate the whole page or a selection in place.
+- [ ] Translator: translate just the selected text (whole pages are done).
 - [ ] **Built-in: Reader mode.** Shows just the article text with adjustable font, size and width, and read aloud.
 - [ ] **Built-in: Color picker and page tools.** Pick any color on a page, measure elements, and see fonts used.
 - [ ] Extension toolbar buttons (pinned icons next to the shield) and their popups.

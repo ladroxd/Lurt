@@ -69,6 +69,15 @@ pub fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// The top-level window at a screen position, as its handle (0 for none).
+pub fn window_at(x: i32, y: i32) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+    unsafe {
+        let hit = WindowFromPoint(windows::Win32::Foundation::POINT { x, y });
+        GetAncestor(hit, GA_ROOT).0 as isize
+    }
+}
+
 /// Windows 10 keeps the blur at the size the window had when it was last shown, so
 /// after a maximize or resize part of the window loses its glass (a visible rectangle).
 /// Re-presenting the window makes the compositor pick up the new size.
