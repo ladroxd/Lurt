@@ -2390,6 +2390,19 @@ function wipeDialog(state) {
   }
   document.body.classList.add('dlg-open');
 }
+// A newer Lurt is out: asked at every start until it's installed.
+function updateDialog(version, busy, err) {
+  dlg._orig = null;
+  dlg.innerHTML = `<h3>Update Lurt</h3><p>Lurt <b>${esc(version)}</b> is available. Lurt restarts to finish updating.</p>` +
+    `<div class="err">${err ? esc("Couldn't update: " + err) : ''}</div>` +
+    `<div class="btns"><button class="btn" data-d="cancel">Later</button><button class="btn primary" data-d="save" ${busy ? 'disabled' : ''}>${busy ? 'Downloading…' : 'Update now'}</button></div>`;
+  dlg._save = () => { if (busy) return; send({ t: 'update' }); updateDialog(version, true); };
+  if (settingsOpen()) closeSettings();
+  bmOverlay();
+  document.body.classList.add('dlg-open');
+}
+H.update = (m) => { S.update = m.version; updateDialog(m.version); };
+H.updateFailed = (m) => updateDialog(S.update, false, m.err);
 // Signed in to Google for the first time: offer to bring in data from this PC's browsers.
 H.importOffer = (m) => {
   const a = m.account; const src = m.sources || [];

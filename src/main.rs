@@ -17,6 +17,7 @@ mod pdfedit;
 mod splash;
 mod store;
 mod tabs;
+mod update;
 mod util;
 
 use std::{
@@ -90,6 +91,10 @@ pub enum Ev {
     ShieldFailed,
     /// Import finished: (bookmarks added, history entries merged) or an error.
     Imported(Result<(usize, usize), String>, String),
+    /// A newer Lurt is out: its version.
+    Update(String),
+    /// The new version is in place, or why it isn't.
+    Updated(Result<(), String>),
     /// Google accounts signed in to the browser, or why they couldn't be read.
     Accounts(Result<Vec<account::Account>, String>),
     /// A site's favicon for the loading screen color: (host, data: URL or None).
@@ -415,6 +420,7 @@ fn main() {
         *cf = ControlFlow::WaitUntil(wake);
         if app.quit && app.exit_clear.is_none() && !app.may_quit() {
             app.quit = false;
+            update::RESTART.store(false, std::sync::atomic::Ordering::Relaxed);
         }
         if app.quit {
             instance::closing();
@@ -425,6 +431,7 @@ fn main() {
                 Some(t) if !app.exit_cleared && t > Instant::now() => *cf = ControlFlow::WaitUntil(t),
                 _ => {
                     app.save_session();
+                    update::restart_if_updated();
                     *cf = ControlFlow::Exit;
                 }
             }
@@ -1969,6 +1976,12 @@ impl App {
                 }
                 self.broadcast(json!({ "t": "account", "accounts": self.accounts, "ok": err.is_none(), "err": err }));
             }
+            Ev::Update(version) => self.send(json!({ "t": "update", "version": version })),
+            Ev::Updated(Ok(())) => {
+                update::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.quit = true;
+            }
+            Ev::Updated(Err(err)) => self.send(json!({ "t": "updateFailed", "err": err })),
             Ev::SignedOut => {
                 self.accounts.clear();
                 self.toast("Signed out of Google");
@@ -2112,6 +2125,9 @@ impl App {
                     self.send_downloads();
                 }
                 mark("UI ready (first paint done)");
+                if !bench() {
+                    update::check(self.proxy.clone());
+                }
                 // Safety net: never leave the skeleton up if the "painted" signal is lost.
                 let (p, serial) = (self.proxy.clone(), self.w.serial);
                 std::thread::spawn(move || {
@@ -2325,6 +2341,7 @@ impl App {
                 self.account_at = Some(Instant::now());
             }
             "signOut" => account::sign_out(&self.w.chrome, self.proxy.clone()),
+            "update" => update::install(self.proxy.clone()),
             "dataInfo" => {
                 let (bookmarks, folders, history) = self.store.counts();
                 let size = |p: std::path::PathBuf| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
