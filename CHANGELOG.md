@@ -5,10 +5,14 @@ All notable changes to Lurt are listed here, newest first.
 ## [Unreleased]
 
 ### Added
-
-- **Updates**: Lurt checks GitHub for a newer version at each start and asks to install it. Nothing shows when you are up to date.
 ### Changed
 ### Fixed
+
+## [0.8.15] - 2026-11-30
+
+### Added
+
+- **Updates**: Lurt checks GitHub for a newer version at each start and asks to install it. Nothing shows when you are up to date.
 
 ## [0.8.14] - 2026-11-30
 
