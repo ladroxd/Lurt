@@ -32,6 +32,8 @@ pub struct Settings {
     pub page_zoom: u32,
     /// "duckduckgo" | "google" | "bing" | "brave" | "startpage" | "ecosia" | a URL with %s
     pub search: String,
+    /// The same, for private tabs; "same" uses `search`.
+    pub private_search: String,
     /// Empty means the built-in start page.
     pub homepage: String,
     pub restore_session: bool,
@@ -165,6 +167,7 @@ impl Default for Settings {
             show_clock: true,
             page_zoom: 100,
             search: "google".into(),
+            private_search: "duckduckgo".into(),
             homepage: String::new(),
             restore_session: true,
             adblock: true,

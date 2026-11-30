@@ -806,7 +806,8 @@ function placeSugg() {
 function renderSugg(items) {
   const q = box.value.trim();
   if (!q) { S.rows = []; sugg.classList.remove('has'); return; }
-  const engine = ENGINES[S.settings?.search] || 'your search engine';
+  const mine = S.settings?.private_search;
+  const engine = ENGINES[cur()?.private && mine !== 'same' ? mine : S.settings?.search] || 'your search engine';
   const first = looksLikeUrl(q)
     ? { kind: 'go', icon: 'arrow', t: q, u: 'Open address' }
     : { kind: 'search', icon: 'search', t: q, u: `Search with ${engine}` };
@@ -1716,7 +1717,10 @@ const SECTIONS = [
   ] },
   { id: 'browsing', icon: 'globe', title: 'Browsing', groups: [
     ['Default browser', [{ type: 'defaultBrowser', label: 'Default browser', kw: 'set make windows links open with http html pdf viewer reader url webloc shortcut' }]],
-    ['Search', [{ k: 'search', label: 'Search engine', desc: 'Used when you type words in the address bar', type: 'select', opts: Object.entries(ENGINES) }]],
+    ['Search', [
+      { k: 'search', label: 'Search engine', desc: 'Used when you type words in the address bar', type: 'select', opts: Object.entries(ENGINES) },
+      { k: 'private_search', label: 'In private windows', desc: 'Google often asks private windows to prove you\'re human', type: 'select', opts: [['same', 'Same as above'], ...Object.entries(ENGINES)], kw: 'private search engine captcha duckduckgo' },
+    ]],
     ['Startup', [
       { k: 'restore_session', label: 'Reopen last session\'s tabs', type: 'toggle' },
       { k: 'homepage', label: 'Home button opens', desc: 'Leave empty for the start page', type: 'text', placeholder: 'Start page' },

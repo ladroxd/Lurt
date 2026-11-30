@@ -2177,7 +2177,15 @@ impl App {
                 self.save_session();
             }
             "go" => {
-                let url = util::resolve_input(&s("input"), &self.settings.search);
+                // Private tabs can search elsewhere: with no cookies, Google asks them
+                // to prove they're human.
+                let private = self.w.private || self.tab(self.w.active).is_some_and(|t| t.private);
+                let engine = match self.settings.private_search.as_str() {
+                    "same" => &self.settings.search,
+                    other if private => other,
+                    _ => &self.settings.search,
+                };
+                let url = util::resolve_input(&s("input"), engine);
                 if m["newTab"].as_bool() == Some(true) {
                     self.new_tab(Some(url), true);
                 } else {
