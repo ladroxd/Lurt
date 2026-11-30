@@ -688,7 +688,8 @@ body.acct-open #acct-pop { display: block; animation: pop .2s var(--ease); }
 #acct-pop .me small { color: var(--fg3); font-size: 12px; line-height: 1.45; max-width: 100%; overflow-wrap: anywhere; }
 #acct-pop .me .btn { margin-top: 10px; }
 #acct-pop .others { border-top: 1px solid var(--hair); padding: 6px 0; }
-#acct-pop .other { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
+#acct-pop .other { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 10px; border-radius: 8px; text-align: left; }
+#acct-pop .other:hover { background: var(--hover); }
 #acct-pop .other .txt { min-width: 0; }
 #acct-pop .other .t, #acct-pop .other .u { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #acct-pop .other .t { font-size: 12.5px; }
@@ -698,6 +699,14 @@ body.acct-open #acct-pop { display: block; animation: pop .2s var(--ease); }
 #acct-pop .acts button svg { width: 16px; height: 16px; flex: none; }
 #acct-pop .acts button:hover { background: var(--hover); color: rgb(var(--fg)); }
 #acct-pop .acts .danger:hover, #acct-pop .acts .armed { color: #ff6b6b; }
+body.acct-open #acct-pop.apps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 8px; }
+#acct-pop.apps button { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 12px 4px; border-radius: 10px; font-size: 12px; color: var(--fg2); }
+#acct-pop.apps button:hover { background: var(--hover); color: rgb(var(--fg)); }
+#acct-pop.apps img { width: 28px; height: 28px; }
+#gbar { position: absolute; top: 12px; right: 16px; display: flex; align-items: center; gap: 6px; }
+#gbar button:not(.icon) { padding: 6px 8px; border-radius: 8px; font-size: 13px; color: var(--fg2); }
+#gbar button:not(.icon):hover { background: var(--hover); color: rgb(var(--fg)); }
+#start-acct { width: 40px; height: 40px; border-radius: 50%; }
 .acct-card { display: flex; align-items: center; gap: 14px; padding: 4px 2px 12px; }
 .acct-card .lbl b, .acct-card .lbl small, .saved-row .lbl b, .saved-row .lbl small { display: block; }
 .saved-row .lbl small { margin-top: 2px; }
@@ -760,7 +769,7 @@ body.acct-open #acct-pop { display: block; animation: pop .2s var(--ease); }
 html:has(body.private) { --accent: #b4bac4 !important; --tint: .94 !important; }
 [data-mode="dark"]:has(body.private) { --base: 44 45 48; }
 [data-mode="light"]:has(body.private) { --base: 196 198 202; }
-body.private #acct, body.private #bmbar, body.private #tiles, body.private #tile-add { display: none !important; }
+body.private #gbar, body.private #acct, body.private #bmbar, body.private #tiles, body.private #tile-add { display: none !important; }
 .tab.private { background: rgb(128 132 140 / .14); }
 .tab.private.active { background: rgb(128 132 140 / .32); border-color: rgb(160 165 175 / .55); }
 .tab.private .fav .i { width: 16px; height: 16px; color: var(--fg2); }

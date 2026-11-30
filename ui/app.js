@@ -2333,8 +2333,14 @@ send({ t: 'icons' });
 // ---- Google account ------------------------------------------------------------------
 // The account signed in to Google in this browser (read by Rust from Google's own
 // cookies), shown as an avatar at the top right with a profile popover.
-S.accounts = []; S.dataInfo = null;
+S.accounts = []; S.dataInfo = null; S.acctMode = 'me';
 const acctBtn = $('#acct'); const acctPop = $('#acct-pop');
+// The start page has its own Google row: Gmail, Images, the apps grid and the avatar.
+const startAcct = $('#start-acct'); const gappsBtn = $('#gapps'); let acctAnchor = acctBtn;
+const GAPPS = [['Account', 'myaccount.google.com'], ['Search', 'www.google.com'], ['Gmail', 'mail.google.com'],
+  ['Drive', 'drive.google.com'], ['YouTube', 'www.youtube.com'], ['Maps', 'maps.google.com'],
+  ['Calendar', 'calendar.google.com'], ['Photos', 'photos.google.com'], ['Translate', 'translate.google.com'],
+  ['Docs', 'docs.google.com/document'], ['Sheets', 'docs.google.com/spreadsheets'], ['Meet', 'meet.google.com']];
 const GOOGLE = {
   signIn: 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F',
   manage: 'https://myaccount.google.com/',
@@ -2345,7 +2351,7 @@ function avatar(a, size) {
   const initial = esc(((a && (a.name || a.email)) || '?').trim()[0]?.toUpperCase() || '?');
   if (!a) return `<span class="av none" style="--s:${size}px">${icon('user')}</span>`;
   const bg = `hsl(${hue(a.email)} 55% 45%)`;
-  const photo = a.photo ? `<img src="${esc(a.photo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+  const photo = a.photo ? `<img src="${esc(a.photo)}" alt="" referrerpolicy="no-referrer" onload="this.parentNode.style.cssText+=';background:none;color:transparent'" onerror="this.remove()">` : '';
   return `<span class="av" style="--s:${size}px;background:${bg}">${initial}${photo}</span>`;
 }
 H.account = (m) => {
@@ -2418,16 +2424,23 @@ document.addEventListener('click', (e) => { if (e.target.closest('#settings [dat
 H.dataInfo = (m) => { S.dataInfo = m; if (settingsOpen() && S.setSec === 'account') renderSettings(); };
 function renderAcct() {
   const a = S.accounts[0];
-  acctBtn.innerHTML = avatar(a, 22);
-  acctBtn.title = a ? `${a.name || 'Google account'}\n${a.email}` : 'Sign in to Google';
-  acctBtn.classList.toggle('on', !!a);
+  for (const [b, size] of [[acctBtn, 22], [startAcct, 32]]) {
+    b.innerHTML = avatar(a, size);
+    b.title = a ? `${a.name || 'Google account'}\n${a.email}` : 'Sign in to Google';
+    b.classList.toggle('on', !!a);
+  }
 }
 function renderAcctPop() {
+  acctPop.classList.toggle('apps', S.acctMode === 'apps');
+  if (S.acctMode === 'apps') {
+    acctPop.innerHTML = GAPPS.map(([n, u]) => `<button data-url="https://${u}"><img src="https://www.google.com/s2/favicons?sz=64&domain_url=https://${u}" alt="">${n}</button>`).join('');
+    return;
+  }
   const [a, ...more] = S.accounts;
   acctPop.innerHTML = a
     ? `<div class="me">${avatar(a, 64)}<b>${esc(a.name || 'Google account')}</b><small>${esc(a.email)}</small>` +
       `<button class="btn" data-ga="manage">Manage your Google Account</button></div>` +
-      (more.length ? `<div class="others">` + more.map((o) => `<div class="other">${avatar(o, 28)}<div class="txt"><span class="t">${esc(o.name || o.email)}</span><span class="u">${esc(o.email)}</span></div></div>`).join('') + '</div>' : '') +
+      (more.length ? `<div class="others">` + more.map((o) => `<button class="other" data-url="https://www.google.com/?authuser=${encodeURIComponent(o.email)}" title="Open Google as this account">${avatar(o, 28)}<span class="txt"><span class="t">${esc(o.name || o.email)}</span><span class="u">${esc(o.email)}</span></span></button>`).join('') + '</div>' : '') +
       `<div class="acts">` +
       `<button data-ga="choose">${icon('users')}Switch account</button>` +
       `<button data-ga="add">${icon('plus')}Add another account</button>` +
@@ -2440,21 +2453,30 @@ function renderAcctPop() {
       `<button data-ga="settings">${icon('gear')}Account & data in Settings</button></div>`;
 }
 function placeAcct() {
-  const r = acctBtn.getBoundingClientRect();
+  const r = acctAnchor.getBoundingClientRect();
   acctPop.style.top = r.bottom + 8 + 'px';
   acctPop.style.left = Math.max(8, Math.min(r.right - 300 + 6, innerWidth - 308)) + 'px';
 }
-function openAcct() {
+function openAcct(anchor, mode = 'me') {
   if (settingsOpen()) return;
   if (S.overlay === 'omni-open') box.blur();
   if (S.overlay === 'bm-open') closeBmMenus();
   if (S.overlay) closeOverlay(false);
+  acctAnchor = anchor; S.acctMode = mode;
   renderAcctPop(); placeAcct();
   openOverlay('acct-open');
   send({ t: 'account' });
 }
 function closeAcct(focusPage) { if (S.overlay === 'acct-open') closeOverlay(focusPage); }
-acctBtn.onclick = () => (S.overlay === 'acct-open' ? closeAcct(true) : openAcct());
+function toggleAcct(anchor, mode) {
+  if (S.overlay === 'acct-open' && acctAnchor === anchor) closeAcct(true); else openAcct(anchor, mode);
+}
+acctBtn.onclick = () => toggleAcct(acctBtn);
+startAcct.onclick = () => toggleAcct(startAcct);
+gappsBtn.innerHTML = icon('grid');
+gappsBtn.onclick = () => toggleAcct(gappsBtn, 'apps');
+// Gmail and Images open in this tab, like on Google's own page.
+$('#gbar').addEventListener('click', (e) => { const b = e.target.closest('[data-url]'); if (b) send({ t: 'open', url: b.dataset.url, newTab: e.ctrlKey }); });
 function googleAction(ga) {
   if (ga === 'out') {
     // A second click confirms, like the other destructive buttons.
@@ -2476,9 +2498,13 @@ document.addEventListener('change', (e) => {
   e.target.files[0].text().then((text) => send({ t: 'importSettings', text }));
   e.target.value = '';
 });
-acctPop.addEventListener('click', (e) => { const b = e.target.closest('[data-ga]'); if (b) googleAction(b.dataset.ga); });
+acctPop.addEventListener('click', (e) => {
+  const u = e.target.closest('[data-url]');
+  if (u) { closeAcct(false); send({ t: 'open', url: u.dataset.url, newTab: true }); return; }
+  const b = e.target.closest('[data-ga]'); if (b) googleAction(b.dataset.ga);
+});
 addEventListener('mousedown', (e) => {
-  if (S.overlay === 'acct-open' && !acctPop.contains(e.target) && !acctBtn.contains(e.target)) closeAcct(false);
+  if (S.overlay === 'acct-open' && !acctPop.contains(e.target) && !acctAnchor.contains(e.target)) closeAcct(false);
 }, true);
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.overlay === 'acct-open') { e.preventDefault(); closeAcct(true); } });
 addEventListener('resize', () => S.overlay === 'acct-open' && placeAcct());

@@ -5,6 +5,8 @@ All notable changes to Lurt are listed here, newest first.
 ## [Unreleased]
 
 ### Added
+
+- **Start page**: Gmail, Images, the Google apps grid and your account switcher at the top right. Other signed-in accounts can be clicked to open Google as them.
 ### Changed
 ### Fixed
 
