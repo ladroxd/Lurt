@@ -5,14 +5,18 @@ All notable changes to Lurt are listed here, newest first.
 ## [Unreleased]
 
 ### Added
+### Changed
+### Fixed
+
+## [0.8.13] - 2026-11-30
+
+### Added
 
 - **Settings → Browsing → In private windows**: the search engine private tabs use.
 
 ### Changed
 
 - Private tabs search with DuckDuckGo unless you choose otherwise.
-### Fixed
-
 ## [0.8.12] - 2026-11-29
 
 ### Added
