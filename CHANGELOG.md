@@ -5,10 +5,18 @@ All notable changes to Lurt are listed here, newest first.
 ## [Unreleased]
 
 ### Added
-
-- **Start page**: Gmail, Images, the Google apps grid and your account switcher at the top right. Other signed-in accounts can be clicked to open Google as them.
 ### Changed
 ### Fixed
+
+## [0.8.14] - 2026-11-30
+
+### Added
+
+- **Start page**: Gmail, Images, the Google apps grid and your account switcher at the top right. Other signed-in accounts can be clicked to open Google as them.
+
+### Fixed
+
+- Profile pictures with a transparent background no longer show a coloured circle behind them.
 
 ## [0.8.13] - 2026-11-30
 
