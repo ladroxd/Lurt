@@ -26,4 +26,4 @@ $package = Get-Content $json -Raw
 $package = $package -replace '"version": "[^"]*"', "`"version`": `"$version`""
 [IO.File]::WriteAllText($json, $package)
 
-Write-Host "target/npm is lurt $version"
+Write-Host "target/npm is $((Get-Content $json -Raw | ConvertFrom-Json).name) $version"
