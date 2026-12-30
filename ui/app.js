@@ -2141,6 +2141,7 @@ function field(it, s) {
     case 'defaultBrowser': {
       const d = S.defaultBrowser;
       if (!d) return `<div class="hint">Checking...</div>`;
+      if (d.portable) return `<div class="hint">The portable version leaves Windows' settings alone. Install Lurt with LurtSetup.exe to make it your default browser.</div>`;
       const row = (on, yes, no, done, how) => `<div class="set"><div class="lbl"><b>${on ? yes : no}</b><small>${on ? done : how}</small></div>` +
         (on ? '' : `<button class="btn primary" data-act="makeDefault">${icon('external')}Make default</button>`) + '</div>';
       return row(d.isDefault, 'Lurt is your default browser', 'Lurt is not your default browser', 'Links from other apps open here.',

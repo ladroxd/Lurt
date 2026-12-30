@@ -208,6 +208,41 @@ pub fn finish_ask(id: u32, path: Option<&str>) {
 }
 static NEXT_DOWNLOAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
+/// Where a download stands: ("progress" | "paused" | "done" | "failed" | "canceled",
+/// why it failed, the file it's saved to).
+fn download_state(op: &ICoreWebView2DownloadOperation) -> windows::core::Result<(&'static str, &'static str, String)> {
+    unsafe {
+        let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        op.State(&mut st)?;
+        let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+        op.InterruptReason(&mut why)?;
+        let mut s = PWSTR::null();
+        op.ResultFilePath(&mut s)?;
+        let (state, reason) = match st {
+            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => ("done", ""),
+            COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => match why {
+                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => ("canceled", ""),
+                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => ("paused", ""),
+                r => ("failed", interrupt_text(r)),
+            },
+            _ => ("progress", ""),
+        };
+        Ok((state, reason, take_pwstr(s)))
+    }
+}
+
+/// Downloads that have ended, asked directly: WebView2's "state changed" notice doesn't
+/// always arrive, and the panel would show them downloading forever.
+pub fn ended_downloads() -> Vec<(u32, &'static str, &'static str, String)> {
+    DOWNLOADS.with(|d| {
+        d.borrow()
+            .iter()
+            .filter_map(|(&id, op)| download_state(op).ok().map(|(state, reason, path)| (id, state, reason, path)))
+            .filter(|(_, state, ..)| matches!(*state, "done" | "failed" | "canceled"))
+            .collect()
+    })
+}
+
 /// Pause, resume or cancel a download in progress.
 pub fn download_op(id: u32, action: &str) {
     let Some(op) = DOWNLOADS.with(|d| d.borrow().get(&id).cloned()) else { return };
@@ -622,22 +657,8 @@ unsafe fn hook(
                     op.add_StateChanged(
                         &StateChangedEventHandler::create(Box::new(move |op, _| {
                             let Some(op) = op else { return Ok(()) };
-                            let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                            op.State(&mut st)?;
-                            let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
-                            op.InterruptReason(&mut why)?;
-                            let mut s = PWSTR::null();
-                            op.ResultFilePath(&mut s)?;
-                            let (state, reason) = match st {
-                                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => ("done", ""),
-                                COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => match why {
-                                    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => ("canceled", ""),
-                                    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => ("paused", ""),
-                                    r => ("failed", interrupt_text(r)),
-                                },
-                                _ => ("progress", ""),
-                            };
-                            let _ = p3.send_event(Ev::DlState(dl, state, reason, take_pwstr(s)));
+                            let (state, reason, path) = download_state(&op)?;
+                            let _ = p3.send_event(Ev::DlState(dl, state, reason, path));
                             Ok(())
                         })),
                         &mut tok,

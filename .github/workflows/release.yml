@@ -1,4 +1,5 @@
-# Makes a draft GitHub release for every Lurt version, with Lurt.exe attached.
+# Makes a draft GitHub release for every Lurt version, with Lurt.exe, Lurt-Portable.exe
+# and LurtSetup.exe attached.
 #
 # - Push to main: if the version in Cargo.toml has no release yet (published or draft),
 #   a draft release for it is built. Bump the version in Cargo.toml to get a new one.
@@ -69,15 +70,15 @@ jobs:
       - name: Test
         run: cargo test --release --locked
 
-      - name: Build
-        run: cargo build --release --locked
-
-      - name: Package
+      - name: Inno Setup
         shell: pwsh
         run: |
-          Copy-Item target/release/Lurt.exe Lurt.exe
-          $hash = (Get-FileHash Lurt.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  Lurt.exe" | Out-File -Encoding ascii Lurt.exe.sha256
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      # Lurt.exe, Lurt-Portable.exe and LurtSetup.exe, each with its .sha256, in dist\.
+      - name: Build
+        shell: pwsh
+        run: ./packaging/build.ps1
 
       # For the Microsoft Store: only once the app's Store identity is set (packaging/STORE.md).
       - name: MSIX package
@@ -123,5 +124,5 @@ jobs:
           name: Lurt ${{ env.TAG }}
           body_path: release-notes.md
           files: |
-            Lurt.exe
-            Lurt.exe.sha256
+            dist/*.exe
+            dist/*.sha256

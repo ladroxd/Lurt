@@ -17,6 +17,9 @@ use crate::Ev;
 const LATEST: &str = "https://api.github.com/repos/ladroxd/Lurt/releases/latest";
 const DOWNLOADS: &str = "https://github.com/ladroxd/Lurt/releases/download";
 
+/// The release file that replaces this program: each build updates to its own kind.
+const ASSET: &str = if crate::defaults::PORTABLE { "Lurt-Portable.exe" } else { "Lurt.exe" };
+
 /// The newer version `check` found.
 static FOUND: OnceLock<String> = OnceLock::new();
 /// Where this program was started from, read before an update renames it.
@@ -92,7 +95,7 @@ fn sha256(data: &[u8]) -> Option<String> {
 }
 
 fn replace(version: &str, exe: &PathBuf) -> Result<(), String> {
-    let url = format!("{DOWNLOADS}/v{version}/Lurt.exe");
+    let url = format!("{DOWNLOADS}/v{version}/{ASSET}");
     let sum = get(&format!("{url}.sha256"))?;
     let program = get(&url)?;
     let want = String::from_utf8_lossy(&sum).split_whitespace().next().unwrap_or("").to_lowercase();

@@ -38,6 +38,10 @@ windows = { version = "0.62", features = [
 ] }
 wry = { version = "0.58", features = ["devtools"] }
 
+[features]
+# Lurt-Portable.exe: writes nothing to the registry and updates to the portable file.
+portable = []
+
 [build-dependencies]
 embed-resource = "3"
 flate2 = "1"

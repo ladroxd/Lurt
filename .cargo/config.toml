@@ -1,0 +1,4 @@
+# Build the Visual C++ runtime into Lurt.exe, so it starts on a PC without the
+# Redistributable ("VCRUNTIME140.dll is missing").
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

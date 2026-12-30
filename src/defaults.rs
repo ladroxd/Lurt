@@ -38,6 +38,10 @@ const FILES: [(&str, &str); 8] = [
 /// Raise when what `register` writes changes, so earlier registrations are rewritten.
 const LAYOUT: &str = "2";
 
+/// The portable build (`--features portable`) writes nothing to the registry, so it
+/// is never listed as a browser.
+pub const PORTABLE: bool = cfg!(feature = "portable");
+
 /// The Microsoft Store package declares all this in its manifest instead
 /// (and what it writes to the registry stays inside the package).
 pub fn packaged() -> bool {
@@ -102,6 +106,9 @@ pub fn is_pdf_default() -> bool {
 
 /// List this copy of Lurt as a browser.
 pub fn register() -> Result<(), String> {
+    if PORTABLE {
+        return Err("the portable version doesn't change Windows' settings".into());
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     write_keys(&exe.to_string_lossy()).map_err(|e| e.message())?;
     notify();
@@ -156,6 +163,10 @@ fn write_keys(exe: &str) -> windows::core::Result<()> {
 
 /// Remove everything `register` wrote.
 pub fn unregister() {
+    // An installed copy's registration is not the portable one's to remove.
+    if PORTABLE {
+        return;
+    }
     unsafe {
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(REGISTERED), w!("Lurt"));
         for (ext, id) in FILES {
@@ -175,7 +186,7 @@ pub fn unregister() {
 /// stays, so another copy (a test build, say) doesn't take over your links. A newer
 /// registered copy also adds the file types an older version didn't list.
 pub fn repair() {
-    if packaged() || !registered() {
+    if PORTABLE || packaged() || !registered() {
         return;
     }
     let Some(command) = read(&format!(r"{CLIENT}\shell\open\command"), "") else { return };

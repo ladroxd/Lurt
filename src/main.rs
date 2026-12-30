@@ -9,6 +9,7 @@ mod dialogs;
 mod extensions;
 mod ghost;
 mod privacy;
+mod runtime;
 mod blocker;
 mod glass;
 mod importer;
@@ -213,6 +214,10 @@ struct App {
     pdf_saves: Vec<(u32, u32)>,
     /// Progress updates to the UI are batched until then.
     dl_push_at: Option<Instant>,
+    /// When to next ask running downloads whether they've ended.
+    dl_check_at: Option<Instant>,
+    /// Tabs that started a download still running: (download, tab). They stay awake.
+    dl_tabs: Vec<(u32, u32)>,
 }
 
 /// `LURT_BENCH=1` prints startup timings to stderr, never shows the window,
@@ -235,6 +240,10 @@ fn main() {
     T0.get_or_init(Instant::now);
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    if !runtime::available() {
+        return;
+    }
 
     // Before touching the profile: if Lurt is already running on it, hand over and exit.
     if !bench() {
@@ -347,6 +356,8 @@ fn main() {
         downloads,
         pdf_saves: Vec::new(),
         dl_push_at: None,
+        dl_check_at: None,
+        dl_tabs: Vec::new(),
         seed: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos() ^ d.as_secs() as u32),
     };
     app.restore_session();
@@ -401,7 +412,13 @@ fn main() {
             app.dl_push_at = None;
             app.send_downloads();
         }
+        if app.dl_check_at.is_some_and(|t| t <= Instant::now()) {
+            app.check_downloads();
+        }
         let mut wake = next_tick;
+        if let Some(t) = app.dl_check_at {
+            wake = wake.min(t);
+        }
         for w in std::iter::once(&mut app.w).chain(app.others.iter_mut()) {
             if w.glass_fix_at.is_some_and(|t| t <= Instant::now()) {
                 w.glass_fix_at = None;
@@ -1140,7 +1157,7 @@ impl App {
     fn send_default_browser(&self) {
         self.send(json!({
             "t": "defaultBrowser", "isDefault": defaults::is_default(), "isPdf": defaults::is_pdf_default(),
-            "registered": defaults::registered(), "packaged": defaults::packaged(),
+            "registered": defaults::registered(), "packaged": defaults::packaged(), "portable": defaults::PORTABLE,
         }));
     }
 
@@ -1303,10 +1320,12 @@ impl App {
         }
         let limit = Duration::from_secs(u64::from(mins) * 60);
         let mut slept = false;
+        let downloading: Vec<u32> = self.dl_tabs.iter().map(|d| d.1).collect();
         for t in self.w.tabs.iter_mut() {
             if t.id != self.w.active
                 && !t.private
                 && !t.editing
+                && !downloading.contains(&t.id)
                 && t.last_active.elapsed() > limit
                 && t.view.as_ref().is_some_and(|v| !tabs::is_playing_audio(v))
             {
@@ -1489,6 +1508,32 @@ impl App {
             return d.into();
         }
         dirs::download_dir().unwrap_or_else(|| self.store.dir.clone())
+    }
+
+    fn check_downloads(&mut self) {
+        for (id, state, reason, path) in tabs::ended_downloads() {
+            self.on_event(Ev::DlState(id, state, reason, path));
+        }
+        // WebView2 can go on saying "in progress", even short of 100%, after the file is
+        // finished. A file only gets its real name once complete, so one of the full size,
+        // written since the download began, means done.
+        let finished: Vec<(u32, String)> = self
+            .downloads
+            .iter()
+            .filter(|d| d.state == "progress" && d.total > 0)
+            .filter(|d| {
+                std::fs::metadata(&d.path).is_ok_and(|m| {
+                    let written = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                    m.len() == d.total as u64 && written.is_some_and(|w| w.as_secs() as i64 >= d.at as i64)
+                })
+            })
+            .map(|d| (d.id, d.path.clone()))
+            .collect();
+        for (id, path) in finished {
+            self.on_event(Ev::DlState(id, "done", "", path));
+        }
+        let running = self.downloads.iter().any(|d| d.state == "progress" || d.state == "paused");
+        self.dl_check_at = running.then(|| Instant::now() + Duration::from_secs(1));
     }
 
     fn send_downloads(&self) {
@@ -1868,6 +1913,8 @@ impl App {
                     at: now_secs(), private, open,
                 });
                 self.send(json!({ "t": "dlStart", "id": dl, "name": name }));
+                self.dl_tabs.push((dl, tab));
+                self.dl_check_at = Some(Instant::now() + Duration::from_secs(1));
                 self.send_downloads();
             }
             Ev::DlBlocked { tab, name, url } => {
@@ -1903,6 +1950,7 @@ impl App {
                 }
                 if matches!(state, "done" | "failed" | "canceled") {
                     tabs::forget_download(dl);
+                    self.dl_tabs.retain(|d| d.0 != dl);
                     let saved = self.pdf_saves.iter().position(|s| s.0 == dl).map(|i| self.pdf_saves.remove(i).1);
                     if state == "done" {
                         if let Some(v) = saved.and_then(|id| std::iter::once(&self.w).chain(&self.others).flat_map(|w| &w.tabs).find(|t| t.id == id)).and_then(|t| t.view.as_ref()) {
