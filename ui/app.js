@@ -166,6 +166,8 @@ const H = {
 window.lurt = { on: (m) => { try { (H[m.t] || (() => {}))(m); } catch (e) { console.error(e); } } };
 
 // ---- look ------------------------------------------------------------------
+// Settings > Performance > Performance: no effects at all.
+const fast = () => S.settings?.mode === 'performance';
 function applyLook() {
   const s = S.settings; if (!s) return;
   const root = document.documentElement;
@@ -175,7 +177,8 @@ function applyLook() {
   root.dataset.mode = s.theme === 'system' ? (mq.matches ? 'dark' : 'light') : s.theme;
   root.dataset.backdrop = S.backdrop;
   root.toggleAttribute('data-compact', !!s.compact);
-  root.toggleAttribute('data-calm', !!s.reduce_motion);
+  root.toggleAttribute('data-calm', !!s.reduce_motion || fast());
+  root.toggleAttribute('data-fast', fast());
   root.toggleAttribute('data-noclock', !s.show_clock);
   syncBar();
   $('#ui-css').textContent = s.ui_css || '';
@@ -284,7 +287,7 @@ addEventListener('mousemove', (e) => {
   if (d.el.nextElementSibling !== next) {
     const before = new Map(others.map((x) => [x, x.offsetLeft]));
     list.insertBefore(d.el, next);
-    if (!S.settings?.reduce_motion) {
+    if (!document.documentElement.hasAttribute('data-calm')) {
       for (const [x, was] of before) {
         const by = was - x.offsetLeft;
         if (by) x.animate([{ transform: `translateX(${by}px)` }, { transform: 'none' }], { duration: 180, easing: 'cubic-bezier(.2,.8,.2,1)' });
@@ -772,6 +775,7 @@ for (const r of document.querySelectorAll('.rz')) {
 
 // liquid highlight that follows the pointer
 addEventListener('pointermove', (e) => {
+  if (fast()) return;
   const el = e.target.closest && e.target.closest('.lens'); if (!el) return;
   const r = el.getBoundingClientRect();
   el.style.setProperty('--mx', (e.clientX - r.left) + 'px');
@@ -1791,6 +1795,12 @@ const SECTIONS = [
     ]],
   ] },
   { id: 'performance', icon: 'bolt', title: 'Performance', groups: [
+    ['Mode', [
+      { k: 'mode', label: 'Lurt should favour', type: 'seg', opts: [['quality', 'Quality'], ['performance', 'Performance']], kw: 'fast speed lag slow light effects blur animations preset gpu',
+        hint: () => (fast()
+          ? 'Everything light: no glass, blur, shadows or animations, and pages wait less on the ad blocker. It still checks scripts and their requests, but not images and frames, so a few more ads or tracking pixels can get through.'
+          : 'The full glass look, with every request checked by the ad blocker. Choose Performance if Lurt feels slow on this PC.') },
+    ]],
     ['Memory', [
       { k: 'sleep_minutes', label: 'Sleep background tabs', desc: 'Frees memory; the tab reloads when you return', type: 'select', num: true, opts: [[0, 'Never'], [5, 'After 5 min'], [15, 'After 15 min'], [30, 'After 30 min'], [60, 'After 1 hour']] },
       { k: 'share_processes', label: 'Fewer processes', desc: 'Embedded frames from other sites (ads, payment and video embeds) share their page\'s process instead of one each. Uses less memory, with less isolation between sites. Applies after restarting Lurt.', type: 'toggle', kw: 'memory ram subframe processes site isolation' },
@@ -1839,6 +1849,7 @@ $('#set-tabs').addEventListener('click', (e) => {
 $('#set-close').innerHTML = icon('x');
 $('#set-close').onclick = () => closeSettings();
 function backdropHint() {
+  if (fast()) return 'Performance mode is on, so glass, transparency, rounded pages and animations are off. Switch to Quality in Settings > Performance to use them.';
   const want = S.settings.backdrop;
   if (want === 'mica' && S.backdrop !== 'mica') return 'Mica needs Windows 11. Using Blur instead.';
   if (want === 'acrylic') return 'Acrylic can stutter while dragging the window on Windows 10.';
@@ -2250,7 +2261,7 @@ function bindSettings(el, active, ownActions) {
       const seg = segBtn.parentElement;
       seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === segBtn));
       movePill(seg);
-      setSetting(seg.dataset.k, segBtn.dataset.v, { rerender: seg.dataset.k === 'backdrop' });
+      setSetting(seg.dataset.k, segBtn.dataset.v, { rerender: seg.dataset.k === 'backdrop' || seg.dataset.k === 'mode' });
       return;
     }
     const tab = q('[data-dltab]');

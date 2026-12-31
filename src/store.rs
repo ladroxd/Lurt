@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    /// "quality" | "performance": the second turns every effect off, whatever the look
+    /// settings below say (they come back with "quality"), and checks fewer requests.
+    pub mode: String,
     /// "system" | "light" | "dark"
     pub theme: String,
     /// "blur" | "acrylic" | "mica" | "none"
@@ -152,9 +155,29 @@ pub struct Shortcut {
     pub url: String,
 }
 
+impl Settings {
+    pub fn fast(&self) -> bool {
+        self.mode == "performance"
+    }
+
+    /// The backdrop to use: `backdrop`, unless effects are off.
+    pub fn backdrop_now(&self) -> &str {
+        if self.fast() { "none" } else { &self.backdrop }
+    }
+
+    pub fn opacity_now(&self) -> u8 {
+        if self.fast() { 100 } else { self.window_opacity }
+    }
+
+    pub fn rounded_now(&self) -> bool {
+        self.rounded_pages && !self.fast()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mode: "quality".into(),
             theme: "system".into(),
             backdrop: "blur".into(),
             tint: 55,

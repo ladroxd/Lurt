@@ -61,6 +61,8 @@ pub struct Look {
     pub bm_bar: bool,
     /// Sizes the UI measured last time (see `Shape`).
     pub shape: Shape,
+    /// No shimmer and no fade.
+    pub still: bool,
 }
 
 /// Sizes of things that depend on your data, measured by the UI while it runs and
@@ -94,6 +96,7 @@ struct Splash {
     h: i32,
     pos: POINT,
     shine: u32,
+    still: bool,
     started: Instant,
     fade_from: Option<Instant>,
 }
@@ -175,6 +178,7 @@ pub fn show(owner: HWND, x: i32, y: i32, w: i32, h: i32, look: &Look) {
             h,
             pos: POINT { x, y },
             shine: if look.dark { 0x0E } else { 0x30 },
+            still: look.still,
             started: Instant::now(),
             fade_from: None,
         };
@@ -200,7 +204,7 @@ unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
     let done = SPLASH.with(|c| {
         let b = c.borrow();
         let Some(s) = b.as_ref() else { return false };
-        s.frame()
+        if s.still { s.fade_from.is_some() } else { s.frame() }
     });
     if done {
         if let Some(s) = SPLASH.with(|c| c.borrow_mut().take()) {
@@ -229,7 +233,7 @@ impl Splash {
         let span = (self.w + self.h) as f32;
         let center = -0.3 * span + t * 1.6 * span;
         let half = 0.18 * self.w as f32;
-        for y in 0..self.h {
+        for y in 0..if self.still { 0 } else { self.h } {
             let row = (y * self.w) as usize;
             let x0 = ((center - half - y as f32 * 0.5).max(0.0) as i32).min(self.w);
             let x1 = ((center + half - y as f32 * 0.5).max(0.0) as i32).min(self.w);
@@ -508,7 +512,7 @@ mod tests {
         let dir = std::env::var("LURT_SPLASH_OUT").unwrap_or_else(|_| ".".into());
         for (name, dark, blank) in [("dark-start", true, true), ("light-page", false, false)] {
             let (w, h) = (1480, 929);
-            let look = Look { dark, tint: 0.6, radius: 11.0, compact: false, blank, scale: 1.0, tabs: 1, show_clock: true, bm_bar: true, shape: Shape { tiles: vec![34.0, 31.0, 46.0, 75.0, 51.0, 75.0, 56.0, 71.0], bm: vec![168.0], ..Shape::default() } };
+            let look = Look { dark, tint: 0.6, radius: 11.0, compact: false, blank, scale: 1.0, tabs: 1, show_clock: true, bm_bar: true, shape: Shape { tiles: vec![34.0, 31.0, 46.0, 75.0, 51.0, 75.0, 56.0, 71.0], bm: vec![168.0], ..Shape::default() }, still: false };
             let (px, _) = paint(w, h, &look);
             // Composite over a mid-tone "desktop" so transparency is visible.
             let bg = if dark { 70u32 } else { 160u32 };

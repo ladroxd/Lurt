@@ -48,6 +48,8 @@ pub struct Shield {
     pub allow: RefCell<Vec<String>>,
     /// Protections that work without filter lists.
     pub privacy: Cell<Privacy>,
+    /// Which requests pages ask Lurt about.
+    pub reach: Cell<Reach>,
     /// Sites that failed over HTTPS this session, so they load over HTTP.
     pub https_skip: RefCell<HashSet<String>>,
     /// Download folder and file type rules, read when a download starts.
@@ -72,6 +74,31 @@ impl DownloadPrefs {
             Some(_) => "allow",
             None if self.ask => "ask",
             None => "allow",
+        }
+    }
+}
+
+/// Every request WebView2 asks Lurt about waits for an answer from the UI thread, so
+/// pages only ask about the kinds that matter.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Reach {
+    /// Nothing to block and no headers to add.
+    #[default]
+    None,
+    Pings,
+    /// What brings ads and trackers in: scripts and the requests they make. Images, styles,
+    /// fonts, video and frames load without asking.
+    Scripts,
+    All,
+}
+
+impl Reach {
+    pub fn of(s: &crate::store::Settings) -> Self {
+        match (s.adblock || s.gpc, s.fast()) {
+            (true, false) => Self::All,
+            (true, true) => Self::Scripts,
+            (false, _) if s.block_pings => Self::Pings,
+            (false, _) => Self::None,
         }
     }
 }

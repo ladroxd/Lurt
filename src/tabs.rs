@@ -22,7 +22,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-use crate::{Ev, blocker::Shield, pdfedit, util};
+use crate::{Ev, blocker::{Reach, Shield}, pdfedit, util};
 
 const CONTENT_JS: &str = include_str!("content.js");
 const VOLUME_JS: &str = include_str!("volume.js");
@@ -383,6 +383,46 @@ pub fn create(
     Some(view)
 }
 
+/// Start (`on`) or stop asking about the requests in `reach`.
+unsafe fn filter_requests(wv: &ICoreWebView2, reach: Reach, on: bool) -> windows::core::Result<()> {
+    let kinds: &[COREWEBVIEW2_WEB_RESOURCE_CONTEXT] = match reach {
+        Reach::None => &[],
+        Reach::Pings => &[COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING],
+        // Not WEBSOCKET: asking for it by name stops WebView2 from asking about anything.
+        Reach::Scripts => &[
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+        ],
+        Reach::All => &[COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL],
+    };
+    let url = w!("*");
+    let sources = COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL;
+    unsafe {
+        let w22 = wv.cast::<ICoreWebView2_22>().ok();
+        for &kind in kinds {
+            match (&w22, on) {
+                (Some(w), true) => w.AddWebResourceRequestedFilterWithRequestSourceKinds(url, kind, sources)?,
+                (Some(w), false) => w.RemoveWebResourceRequestedFilterWithRequestSourceKinds(url, kind, sources)?,
+                (None, true) => wv.AddWebResourceRequestedFilter(url, kind)?,
+                (None, false) => wv.RemoveWebResourceRequestedFilter(url, kind)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Change which requests an open page asks about.
+pub fn set_reach(view: &WebView, old: Reach, new: Reach) {
+    let wv = view.webview();
+    unsafe {
+        // The new ones first, so nothing slips through in between.
+        let _ = filter_requests(&wv, new, true);
+        let _ = filter_requests(&wv, old, false);
+    }
+}
+
 unsafe fn hook(
     view: &WebView,
     id: u32,
@@ -414,15 +454,7 @@ unsafe fn hook(
         )?;
 
         // --- request blocking ---
-        let filter = HSTRING::from("*");
-        match wv.cast::<ICoreWebView2_22>() {
-            Ok(w22) => w22.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                &filter,
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-            )?,
-            Err(_) => wv.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
-        }
+        filter_requests(&wv, shield.reach.get(), true)?;
         let (p, shield_req, env) = (proxy.clone(), shield.clone(), env.clone());
         wv.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {

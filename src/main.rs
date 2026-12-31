@@ -283,8 +283,8 @@ fn main() {
     let window = builder.build(&event_loop).expect("window");
     glass::set_icon(&window);
     mark("window created");
-    let backdrop = glass::apply(&window, &settings.backdrop, is_dark(&settings.theme));
-    glass::set_window_opacity(&window, settings.window_opacity);
+    let backdrop = glass::apply(&window, settings.backdrop_now(), is_dark(&settings.theme));
+    glass::set_window_opacity(&window, settings.opacity_now());
     mark("backdrop applied");
 
     // Show the window right away with a skeleton of the UI; the WebView2 engine
@@ -318,6 +318,7 @@ fn main() {
                 show_clock: settings.show_clock,
                 bm_bar: settings.bookmarks_bar == "always" || (settings.bookmarks_bar == "start" && blank),
                 shape: store.load_shape(),
+                still: settings.fast(),
             },
         );
         mark("skeleton shown");
@@ -332,6 +333,7 @@ fn main() {
     shield.enabled.set(settings.adblock);
     *shield.allow.borrow_mut() = settings.adblock_allow.clone();
     shield.privacy.set(privacy_of(&settings));
+    shield.reach.set(blocker::Reach::of(&settings));
     *shield.downloads.borrow_mut() = download_prefs(&settings);
     blocker::load(store.dir.clone(), false, settings.filter_lists.clone(), proxy.clone());
 
@@ -630,8 +632,8 @@ impl App {
         let size = self.w.zoom.map_or_else(|| self.w.window.inner_size(), |z| z.1);
         let window = window_builder().with_inner_size(size).with_position(at).build(target).ok()?;
         glass::set_icon(&window);
-        glass::apply(&window, &self.settings.backdrop, is_dark(&self.settings.theme));
-        glass::set_window_opacity(&window, self.settings.window_opacity);
+        glass::apply(&window, self.settings.backdrop_now(), is_dark(&self.settings.theme));
+        glass::set_window_opacity(&window, self.settings.opacity_now());
         let serial = self.next_serial;
         self.next_serial += 1;
         let chrome = chrome_view(&window, &mut self.ctx, &self.proxy, &self.settings, serial).ok()?;
@@ -897,7 +899,7 @@ impl App {
         let vp = self.viewport();
         let sf = self.w.window.scale_factor();
         let px = vp.size.to_physical::<i32>(sf);
-        let radius = if self.settings.rounded_pages && !self.w.fullscreen {
+        let radius = if self.settings.rounded_now() && !self.w.fullscreen {
             (f64::from(self.settings.radius) * 0.7 * sf).round() as i32
         } else {
             0
@@ -1179,7 +1181,7 @@ impl App {
         }
         // Remember how the tab you're leaving looks, for when it wakes from sleep.
         if prev != id {
-            if let Some(t) = self.tab(prev) {
+            if let Some(t) = self.tab(prev).filter(|_| !self.settings.fast()) {
                 if let (Some(v), true, false) = (&t.view, t.shown, t.url.is_empty()) {
                     tabs::snapshot(v, prev, self.proxy.clone(), true);
                 }
@@ -1434,6 +1436,7 @@ impl App {
         }
         let old = std::mem::replace(&mut self.settings, new);
         self.shield.privacy.set(privacy_of(&self.settings));
+        self.shield.reach.set(blocker::Reach::of(&self.settings));
         *self.shield.downloads.borrow_mut() = download_prefs(&self.settings);
         self.shield.enabled.set(self.settings.adblock);
         *self.shield.allow.borrow_mut() = self.settings.adblock_allow.clone();
@@ -1462,11 +1465,20 @@ impl App {
     /// The part of a settings change that touches the current window and its pages.
     fn apply_to_window(&mut self, old: &Settings) {
         let s = &self.settings;
-        if old.backdrop != s.backdrop || old.theme != s.theme {
-            self.backdrop = glass::apply(&self.w.window, &s.backdrop, is_dark(&s.theme));
+        if old.backdrop_now() != s.backdrop_now() || old.theme != s.theme {
+            self.backdrop = glass::apply(&self.w.window, s.backdrop_now(), is_dark(&s.theme));
         }
-        if old.window_opacity != s.window_opacity {
-            glass::set_window_opacity(&self.w.window, s.window_opacity);
+        if old.opacity_now() != s.opacity_now() {
+            glass::set_window_opacity(&self.w.window, s.opacity_now());
+        }
+        let (was, now) = (blocker::Reach::of(old), blocker::Reach::of(s));
+        if was != now {
+            for v in self.w.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                tabs::set_reach(v, was, now);
+            }
+        }
+        if s.fast() && !old.fast() {
+            self.w.tabs.iter_mut().for_each(|t| t.preview = None);
         }
         if old.page_zoom != s.page_zoom {
             for v in self.w.tabs.iter().filter_map(|t| t.view.as_ref()) {
@@ -1499,7 +1511,7 @@ impl App {
                 }
             }
         }
-        if old.rounded_pages != s.rounded_pages || old.radius != s.radius {
+        if old.rounded_now() != s.rounded_now() || old.radius != s.radius {
             self.layout_tabs();
         }
         if rescript {
@@ -2376,6 +2388,7 @@ impl App {
                 }
             }
             "shieldInfo" => self.send_shield_info(),
+            "winOpacity" if self.settings.fast() => {}
             "winOpacity" => {
                 let v = m["v"].as_u64().unwrap_or(100).min(100) as u8;
                 glass::set_window_opacity(&self.w.window, v);

@@ -909,3 +909,17 @@ body.star-open #star-pop { display: block; animation: pop .2s var(--ease); }
 .sp-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 /* Dialogs opened from a bookmarks folder menu go on top of the menu, which dims behind them */
 body.dlg-open .bm-menu, body.dlg-open #bm-ins { z-index: 30; pointer-events: none; }
+
+/* ---------- performance mode --------------------------------------------- */
+/* Flat and solid: nothing blurred, see-through, shadowed or moving. Lengths of
+   animations and transitions are already zero (data-calm). */
+[data-fast] { --shadow: 0 0 #0000; --page-r: 0px; }
+[data-fast] *, [data-fast] *::before, [data-fast] *::after { backdrop-filter: none !important; text-shadow: none !important; }
+[data-fast] .glass { background: linear-gradient(var(--g1), var(--g1)), rgb(var(--base)); }
+[data-fast] :is(.bm-menu, #ctx, #tile-dlg, #settings) { background: rgb(var(--base)); }
+[data-fast] :is(.glass::after, .lens::before, .orb::after, .wake-bg, .wake-tint) { display: none; }
+[data-fast] #snap.on.melt { filter: none; transform: none; }
+[data-fast] #start { background: none; }
+[data-fast] .about .logo { filter: none; }
+/* Still shows that something is loading, but in a few steps instead of every frame. */
+[data-fast] :is(.spin, .orb)::before, [data-fast] .spin { animation-timing-function: steps(8) !important; }
