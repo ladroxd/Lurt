@@ -6,7 +6,7 @@
   <a href="https://github.com/ladroxd/Lurt/releases/latest/download/LurtSetup.exe"><img src="assets/readme/download.svg" width="300" alt="Download Lurt for Windows"></a>
 </p>
 <p align="center">
-  <img src="assets/readme/version.svg" alt="Version 0.9.2">
+  <img src="assets/readme/version.svg" alt="Version 0.9.3">
   <img src="assets/readme/windows.svg" alt="Windows 10 and 11">
   <img src="assets/readme/size.svg" alt="About 8 MB">
   <img src="assets/readme/rust.svg" alt="Made with Rust">
@@ -22,6 +22,7 @@ A light, fast browser for Windows, written in Rust, with a liquid-glass interfac
 - **Extensions:** a YouTube ad blocker, a currency converter and a page translator (sends the translated text to Google), each switched on or off in Settings.
 - **Google on the start page:** Gmail, Images, the apps grid and a switcher for every signed-in account.
 - **Updates:** checks GitHub at each start and installs a newer release when you say so.
+- **Performance mode:** Settings → Performance switches between Quality (the glass look) and Performance, which turns every effect off and makes pages wait less on the ad blocker, for slower PCs.
 - **Private windows:** separate from your normal tabs, grey, signed out, with your bookmarks, favourites and history suggestions hidden.
 - **Blocking:** Brave's [adblock-rust](https://crates.io/crates/adblock) engine (EasyList, EasyPrivacy, Peter Lowe's list) on every network request, plus cosmetic filtering and WebView2's built-in tracking prevention.
 

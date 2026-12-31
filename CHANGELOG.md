@@ -8,6 +8,16 @@ All notable changes to Lurt are listed here, newest first.
 ### Changed
 ### Fixed
 
+## [0.9.3] - 2026-12-31
+
+### Added
+
+- **Settings → Performance → Quality or Performance**: Performance turns off glass, blur, transparency, shadows, rounded pages and animations, and has pages ask the ad blocker only about scripts and the requests they make. Images, styles, fonts, video and frames load without waiting, so a few more ads or tracking pixels can get through. Your look settings come back when you switch to Quality.
+
+### Changed
+
+- With ad blocking and privacy signals both off, pages no longer wait on Lurt for each request.
+
 ## [0.9.2] - 2026-12-31
 
 ### Added
