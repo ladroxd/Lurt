@@ -12,7 +12,7 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 ## Release
 
-- [ ] For each new version: bump `version` in `Cargo.toml`, add `.github/release-notes/vX.Y.Z.md` (from `TEMPLATE.md`), update the version in `assets/readme/version.svg` and `assets/readme/download.svg`, push `main`.
+- [ ] For each new version: bump `version` in `Cargo.toml`, add `.github/release-notes/vX.Y.Z.md` (from `TEMPLATE.md`), update the version in `assets/readme/version.svg` and `assets/readme/download.svg`, push `main`, then publish the draft release on GitHub (the updater only sees published releases).
 
 ## Trust and antivirus
 
@@ -24,13 +24,14 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 ## Updates
 
-- [ ] The auto updater must stay off in the Microsoft Store build (the Store updates it).
-- [ ] **Auto updater.** Check GitHub releases for a newer version than the one running (at startup, then every few hours, and from a "Check for updates" button in Settings > About). Compare versions properly (0.10.0 is newer than 0.9.0), skip drafts, and verify the download against the release's `Lurt.exe.sha256` before using it.
-- [ ] Download the new `Lurt.exe` in the background with progress, then offer "Restart to update" (or update on the next launch). Swap the running exe safely: rename the old one, move the new one in, restart, and roll back if the new version fails to start.
-- [ ] Settings > About: current version, last checked time, "Check for updates", and a switch for automatic updates (on by default).
+The updater checks at each start, verifies the checksum, swaps the exe and restarts (since 0.8.15; the Microsoft Store build skips it). Still to do:
+
+- [ ] Also check every few hours while Lurt stays open.
+- [ ] Show download progress, and offer to update on the next launch instead of restarting now.
+- [ ] Roll back if the new version fails to start.
+- [ ] Settings > About: current version, last checked time, "Check for updates", and a switch for automatic checks (on by default).
 - [ ] **What's new window.** After an update, the first launch shows a styled glass window with what changed in that version: New, Changed and Fixed sections taken from the release notes, with headlines and short descriptions. It shows once per version and never again until the next update (remember the last version shown in the profile). Also reachable from Settings > About ("What's new").
 - [ ] If several versions were skipped, the window lists each one's changes, newest first.
-- [ ] Needs the repo (or a separate public update feed) to be public: an app can't read private releases without a token, which must never be built into Lurt.
 
 ## Account
 
@@ -42,7 +43,6 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 - [ ] Per-site exceptions for fingerprint protection and HTTPS upgrades (like the paused-sites list for blocking).
 - [ ] Remember site permission choices per site, with a list in Settings to review and reset them.
-- [ ] A private window (all tabs private, its own window) besides private tabs.
 - [ ] Custom filter lists: add a list by URL, and your own rules.
 - [ ] Custom Secure DNS server (any DoH template), and an "automatic" mode that falls back to Windows DNS.
 - [ ] Block third-party cookies on their own, separate from Strict tracking prevention.
@@ -86,6 +86,7 @@ What's still pending for Lurt. Finished work moves to [CHANGELOG.md](CHANGELOG.m
 
 These work in tests and screenshots but need a real mouse and keyboard to confirm:
 
+- [ ] Start page: Gmail, Images, the apps grid and the account switcher; clicking another account opens Google as it.
 - [ ] **Make default** in Settings > Browsing: pick Lurt in Windows for web links and for `.pdf`, then click a link in another app: it opens as a tab and Lurt comes to the front.
 - [ ] Double-click a `.webloc` and a `.url` file with Lurt chosen under "Open with".
 - [ ] Zoom with Ctrl+plus, Ctrl+minus, Ctrl+0 and Ctrl+scroll: the zoom message shows each time.

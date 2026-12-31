@@ -8,6 +8,23 @@ All notable changes to Lurt are listed here, newest first.
 ### Changed
 ### Fixed
 
+## [0.9.2] - 2026-12-31
+
+### Added
+
+- **Installer**: `LurtSetup.exe` installs Lurt for your Windows account without admin rights, adds a Start menu shortcut, can add a desktop one and help you make Lurt the default browser, and installs the WebView2 runtime if it is missing.
+- **npm**: `npm install -g @ladroxd/lurt`, then `lurt`.
+
+### Changed
+
+- Tabs with a download running stay awake.
+- Without the WebView2 runtime, Lurt says so and offers Microsoft's download page instead of closing without a word.
+
+### Fixed
+
+- Lurt starts on PCs without the Visual C++ Redistributable ("VCRUNTIME140.dll is missing").
+- Finished downloads no longer stay stuck as downloading.
+
 ## [0.8.15] - 2026-11-30
 
 ### Added

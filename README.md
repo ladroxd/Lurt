@@ -3,15 +3,15 @@
 <h1 align="center">Lurt</h1>
 
 <p align="center">
-  <a href="https://github.com/ladroxd/Lurt/releases/latest/download/Lurt.exe"><img src="assets/readme/download.svg" width="300" alt="Download Lurt for Windows"></a>
+  <a href="https://github.com/ladroxd/Lurt/releases/latest/download/LurtSetup.exe"><img src="assets/readme/download.svg" width="300" alt="Download Lurt for Windows"></a>
 </p>
 <p align="center">
-  <img src="assets/readme/version.svg" alt="Version 0.8.15">
+  <img src="assets/readme/version.svg" alt="Version 0.9.2">
   <img src="assets/readme/windows.svg" alt="Windows 10 and 11">
   <img src="assets/readme/size.svg" alt="About 8 MB">
   <img src="assets/readme/rust.svg" alt="Made with Rust">
 </p>
-<p align="center"><sub>No installer: download <code>Lurt.exe</code> and run it. <a href="https://github.com/ladroxd/Lurt/releases">All releases</a> · or <code>npm install -g @ladroxd/lurt</code>, then <code>lurt</code></sub></p>
+<p align="center"><sub>Download <code>LurtSetup.exe</code> and run it: no admin rights needed. <a href="https://github.com/ladroxd/Lurt/releases">All releases</a> · or <code>npm install -g @ladroxd/lurt</code>, then <code>lurt</code></sub></p>
 
 A light, fast browser for Windows, written in Rust, with a liquid-glass interface.
 
@@ -20,14 +20,25 @@ A light, fast browser for Windows, written in Rust, with a liquid-glass interfac
 - **Tabs:** one WebView2 per awake tab, all sharing one engine process. New tabs and restored tabs cost nothing until you open them, and idle background tabs go to sleep.
 - **Windows:** drag a tab out of the strip to give it its own window, or onto another window to move it there.
 - **Extensions:** a YouTube ad blocker, a currency converter and a page translator (sends the translated text to Google), each switched on or off in Settings.
+- **Google on the start page:** Gmail, Images, the apps grid and a switcher for every signed-in account.
+- **Updates:** checks GitHub at each start and installs a newer release when you say so.
 - **Private windows:** separate from your normal tabs, grey, signed out, with your bookmarks, favourites and history suggestions hidden.
 - **Blocking:** Brave's [adblock-rust](https://crates.io/crates/adblock) engine (EasyList, EasyPrivacy, Peter Lowe's list) on every network request, plus cosmetic filtering and WebView2's built-in tracking prevention.
 
-## Run
+## Install
+
+`LurtSetup.exe` installs Lurt for your Windows account, adds it to the Start menu and installs the WebView2 runtime if your PC doesn't have it (that step needs internet). Lurt then updates itself.
+
+Releases aren't signed yet, so Windows may show a SmartScreen warning: choose **More info → Run anyway**.
+
+Uninstall it from Windows Settings → Apps. Your settings and history stay on the PC (see [Layout](#layout) for the folders).
+
+## Build from source
 
 ```powershell
 cargo run --release                 # build and start
 target\release\Lurt.exe github.com  # open a page (or search terms) in a new tab
+packaging\build.ps1                 # build dist\LurtSetup.exe (needs Inno Setup 6)
 ```
 
 ## Startup
@@ -77,10 +88,13 @@ src/tabs.rs     page views + WebView2 hooks (blocking, fullscreen, history, snap
 src/blocker.rs  filter list download / cache / engine
 src/splash.rs   native startup skeleton (per-pixel-alpha window, software-rendered)
 src/importer.rs bookmarks/history import from other browsers and Google Takeout
+src/update.rs   checks GitHub releases at start, installs and restarts
+src/runtime.rs  checks for the WebView2 runtime at start
 src/store.rs    settings.json, SQLite history + bookmarks, session, mods
 src/glass.rs    window backdrop, rounded page corners
 src/content.js  tiny script injected into websites (shortcuts, favicon, DOM-ready)
 ui/             the browser interface (HTML/CSS/JS, compiled into the exe)
+packaging/      release build, installer, npm and Microsoft Store packages
 ```
 
 Data lives in `%APPDATA%\Lurt` (settings, history, mods) and `%LOCALAPPDATA%\Lurt\WebView` (cookies, cache).
