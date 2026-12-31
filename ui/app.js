@@ -110,8 +110,7 @@ const H = {
     renderTiles();
   },
   list(m) {
-    if (m.kind === 'top') { S.top = m.items; renderTiles(); }
-    else if (S.panel === m.kind) renderList(m.kind, m.items);
+    if (S.panel === m.kind) renderList(m.kind, m.items);
   },
   suggest(m) { if (m.q === box.value.trim()) renderSugg(m.items); },
   overlay(m) {
@@ -299,7 +298,9 @@ addEventListener('mousemove', (e) => {
 function endTabDrag() {
   const d = tabDrag; if (!d) return;
   tabDrag = null;
-  const activate = () => { if (d.el.isConnected && d.id !== S.active) send({ t: 'activate', id: d.id }); };
+  // Sent even for the tab that looks active: while the app is busy S.active is out of date,
+  // and going straight back to the tab you just left would be dropped.
+  const activate = () => { if (d.el.isConnected) send({ t: 'activate', id: d.id }); };
   if (!d.on) { activate(); return; }
   d.el.classList.remove('dragging', 'torn');
   document.body.classList.remove('tearing');
@@ -920,28 +921,16 @@ function renderStart() {
   const priv = !!(t && t.private);
   document.body.classList.toggle('private', priv);
   if (priv && S.overlay === 'acct-open') closeAcct(false);
-  if (blank && !S.blank) send({ t: 'list', kind: 'top' });
-  if (blank && !S.blankInit) { S.blankInit = true; send({ t: 'list', kind: 'top' }); }
   S.blank = blank;
   syncBar();
 }
-// Favourites (pinned by you) come first, then most-visited sites you haven't removed.
-S.top = [];
+// The start page holds only the favourites you add, never sites just because you visited them.
 function tileList() {
-  const s = S.settings || {};
-  const pins = (s.shortcuts || []).map((p) => ({ ...p, pinned: true }));
-  const hidden = new Set(s.hidden_tiles || []);
-  const taken = new Set(pins.map((p) => hostOf(p.url)));
-  const rest = S.top.filter((i) => {
-    const h = hostOf(i.url);
-    if (!h || hidden.has(h) || taken.has(h)) return false;
-    taken.add(h); return true;
-  });
-  return [...pins, ...rest.slice(0, Math.max(0, 8 - pins.length))];
+  return (S.settings?.shortcuts || []).map((p) => ({ ...p }));
 }
 function tileName(i) {
   const host = hostOf(i.url);
-  if (i.pinned && i.title) return i.title;
+  if (i.title) return i.title;
   return (i.title || host).split(/[|\-–—:·]/)[0].trim() || host;
 }
 // Site icons: /favicon.ico, or the icon the site's pages declare (Discord and others have no
@@ -988,14 +977,13 @@ function renderTiles() {
   S.tiles = tileList();
   $('#tiles').innerHTML = S.tiles.map((i, n) => {
     const host = hostOf(i.url);
-    return `<button class="tile${i.pinned ? ' pinned' : ''}" data-i="${n}" data-url="${esc(i.url)}" title="${esc(i.title || i.url)}"><span class="ic glass">` +
+    return `<button class="tile" data-i="${n}" data-url="${esc(i.url)}" title="${esc(i.title || i.url)}"><span class="ic glass">` +
       `${tileIcon(host, letter(i.url, i.title))}</span><span>${esc(tileName(i))}</span></button>`;
   }).join('');
 }
 $('#tile-add').innerHTML = icon('plus');
 $('#tile-add').onclick = () => editTile(null);
-// Drag a tile to reorder. Everything up to the one you moved becomes a favourite, since
-// only favourites keep their place (the rest follow how often you visit them).
+// Drag a tile to reorder.
 var tileDrag = null;
 $('#tiles').addEventListener('dragstart', (e) => e.preventDefault());
 $('#tiles').addEventListener('mousedown', (e) => {
@@ -1027,11 +1015,7 @@ function endTileDrag() {
   // Letting go over a tile must not open it.
   d.el.addEventListener('click', (e) => e.stopPropagation(), { capture: true, once: true });
   setTimeout(() => {
-    const shown = [...$('#tiles').children].map((x) => S.tiles[+x.dataset.i]);
-    const moved = S.tiles[+d.el.dataset.i];
-    const upTo = Math.max(shown.indexOf(moved), ...shown.map((t, n) => (t.pinned ? n : -1)));
-    const list = shown.slice(0, upTo + 1).map((t) => ({ title: t.pinned ? t.title : tileName(t), url: t.url }));
-    setSetting('shortcuts', list);
+    setSetting('shortcuts', [...$('#tiles').children].map((x) => S.tiles[+x.dataset.i]));
   });
 }
 addEventListener('mouseup', endTileDrag);
@@ -1050,33 +1034,20 @@ $('#tiles').addEventListener('contextmenu', (e) => {
     { icon: 'external', label: 'Open in new tab', run: () => send({ t: 'open', url: t.url, newTab: true }) },
     '-',
   ];
-  if (t.pinned) {
-    items.push({ icon: 'edit', label: 'Edit', run: () => editTile(t) });
-    items.push({ icon: 'trash', label: 'Remove from favourites', danger: true, run: () => removePin(t.url) });
-  } else {
-    items.push({ icon: 'pin', label: 'Add to favourites', run: () => savePin(null, tileName(t), t.url) });
-    items.push({ icon: 'trash', label: 'Remove from start page', danger: true, run: () => hideTile(t.url) });
-  }
+  items.push({ icon: 'edit', label: 'Edit', run: () => editTile(t) });
+  items.push({ icon: 'trash', label: 'Remove from favourites', danger: true, run: () => removePin(t.url) });
   showMenu(e.clientX, e.clientY, items);
 });
 function savePin(origUrl, title, url) {
   const list = [...(S.settings.shortcuts || [])];
   const i = origUrl ? list.findIndex((p) => p.url === origUrl) : -1;
   if (i >= 0) list[i] = { title, url }; else list.push({ title, url });
-  // A pinned site shouldn't stay hidden.
-  setSetting('hidden_tiles', (S.settings.hidden_tiles || []).filter((h) => h !== hostOf(url)));
   setSetting('shortcuts', list, { rerender: true });
 }
 function removePin(url) {
   setSetting('shortcuts', (S.settings.shortcuts || []).filter((p) => p.url !== url), { rerender: true });
   toast('Removed from favourites');
 }
-function hideTile(url) {
-  const h = hostOf(url); if (!h) return;
-  setSetting('hidden_tiles', [...new Set([...(S.settings.hidden_tiles || []), h])], { rerender: true });
-  toast(`Removed ${h}. Bring it back in Settings → Start page`);
-}
-
 // ---- right-click menu --------------------------------------------------------
 // Lives at the top level so it stacks above the bookmark folder menus (also top level).
 const ctx = $('#ctx'); document.body.appendChild(ctx);
@@ -1707,7 +1678,6 @@ const SECTIONS = [
   ] },
   { id: 'start', icon: 'grid', title: 'Start page', groups: [
     ['Favourites', [{ type: 'shortcuts' }]],
-    ['Removed sites', [{ type: 'hidden' }]],
     ['Show', [{ k: 'show_clock', label: 'Clock and date', type: 'toggle' }]],
   ] },
   { id: 'bookmarks', icon: 'star', title: 'Bookmarks', groups: [
@@ -1802,7 +1772,7 @@ const SECTIONS = [
           : 'The full glass look, with every request checked by the ad blocker. Choose Performance if Lurt feels slow on this PC.') },
     ]],
     ['Memory', [
-      { k: 'sleep_minutes', label: 'Sleep background tabs', desc: 'Frees memory; the tab reloads when you return', type: 'select', num: true, opts: [[0, 'Never'], [5, 'After 5 min'], [15, 'After 15 min'], [30, 'After 30 min'], [60, 'After 1 hour']] },
+      { k: 'sleep_minutes', label: 'Sleep background tabs', desc: 'Frees memory; the tab reloads when you return. Sooner when your PC is running out of it', type: 'select', num: true, opts: [[0, 'Never'], [5, 'After 5 min'], [15, 'After 15 min'], [30, 'After 30 min'], [60, 'After 1 hour']] },
       { k: 'share_processes', label: 'Fewer processes', desc: 'Embedded frames from other sites (ads, payment and video embeds) share their page\'s process instead of one each. Uses less memory, with less isolation between sites. Applies after restarting Lurt.', type: 'toggle', kw: 'memory ram subframe processes site isolation' },
     ]],
   ] },
@@ -2093,13 +2063,6 @@ function field(it, s) {
       if (!list.length) h += `<div class="hint">Pin your own sites to the start page. You can also right-click any tile there.</div>`;
       return h + `<div class="btns"><button class="btn" data-sc-add>${icon('plus')}Add a favourite</button></div>`;
     }
-    case 'hidden': {
-      const list = s.hidden_tiles || [];
-      if (!list.length) return `<div class="hint">Sites you remove from the start page show up here, so you can bring them back.</div>`;
-      return `<div class="set col"><div class="chips">` +
-        list.map((h) => `<span>${esc(h)}<button data-unhide="${esc(h)}" title="Show on the start page again">${icon('x')}</button></span>`).join('') + '</div></div>' +
-        `<div class="btns"><button class="btn" data-unhide="*">${icon('eye')}Show all again</button></div>`;
-    }
     case 'importPC': {
       const src = S.sources;
       const busy = !!S.importing;
@@ -2192,7 +2155,7 @@ let saveT;
 function setSetting(k, v, { lazy = false, rerender = false } = {}) {
   S.settings[k] = v;
   applyLook();
-  if (k === 'shortcuts' || k === 'hidden_tiles') renderTiles();
+  if (k === 'shortcuts') renderTiles();
   clearTimeout(saveT);
   saveT = setTimeout(() => send({ t: 'settings', s: S.settings }), lazy ? 300 : 0);
   if (rerender) renderSettings();
@@ -2298,8 +2261,6 @@ function bindSettings(el, active, ownActions) {
     if (go) { openSettings(go.dataset.settings); return; }
     const un = q('[data-unallow]');
     if (un) { setSetting('adblock_allow', S.settings.adblock_allow.filter((h) => h !== un.dataset.unallow), { rerender: true }); return; }
-    const uh = q('[data-unhide]');
-    if (uh) { const h = uh.dataset.unhide; setSetting('hidden_tiles', h === '*' ? [] : S.settings.hidden_tiles.filter((x) => x !== h), { rerender: true }); return; }
     if (q('[data-sc-add]')) { editTile(null); return; }
     const ed = q('[data-sc-edit]');
     if (ed) { const p = S.settings.shortcuts[+ed.dataset.scEdit]; editTile({ ...p, pinned: true }); return; }
@@ -2592,6 +2553,19 @@ function dlStatus(d) {
     default: return d.reason || 'Failed';
   }
 }
+// Windows' own icon for each file, asked for again once the file is complete (a program
+// then shows its own). Until it arrives, the file type in letters.
+S.dlIcons = new Map();
+function dlIcon(d, ext) {
+  const key = `${d.state === 'done' && !d.gone ? 'done' : 'type'}|${d.path}`;
+  if (!S.dlIcons.has(key)) { S.dlIcons.set(key, ''); send({ t: 'dlIcon', id: d.id, key }); }
+  const img = S.dlIcons.get(key) || S.dlIcons.get(`type|${d.path}`);
+  return img ? `<img src="${img}" alt="">` : esc(ext);
+}
+H.dlIcon = (m) => {
+  S.dlIcons.set(m.key, m.img);
+  for (const el of document.querySelectorAll(`.dl-row[data-id="${m.id}"] .dl-ic`)) el.innerHTML = `<img src="${m.img}" alt="">`;
+};
 function dlRow(d, big) {
   const ext = (d.name.match(/\.([a-z0-9]{1,5})$/i) || [, ''])[1].toUpperCase() || 'FILE';
   const pct = d.total > 0 ? Math.min(100, (d.recv / d.total) * 100) : 0;
@@ -2602,7 +2576,7 @@ function dlRow(d, big) {
       ? (d.gone ? '' : b('Show', 'folder', 'Show in folder')) + b('Remove', 'x', 'Remove from list')
       : b('Retry', 'refresh', 'Try again') + b('Remove', 'x', 'Remove from list');
   return `<div class="dl-row ${d.state}${d.gone ? ' gone' : ''}" data-id="${d.id}" title="${esc(d.path)}">` +
-    `<span class="dl-ic">${esc(ext)}</span>` +
+    `<span class="dl-ic">${dlIcon(d, ext)}</span>` +
     `<div class="dl-txt"><b>${esc(d.name)}</b>` + (big && d.url ? `<a class="dl-src" title="${esc(d.url)}">${esc(d.url.length > 90 ? d.url.slice(0, 90) + '…' : d.url)}</a>` : '') + `<small>${esc(dlStatus(d))}</small>` +
     (active(d) ? `<i class="bar ${d.total > 0 ? '' : 'indef'}"><i style="width:${pct}%"></i></i>` : '') + '</div>' +
     `<div class="dl-acts">${acts}</div></div>`;
@@ -2659,14 +2633,19 @@ H.downloads = (m) => {
 };
 function dlPulse(cls) { dlBtn.classList.remove('pulse', 'done-pulse'); void dlBtn.offsetWidth; dlBtn.classList.add(cls); }
 H.dlStart = () => dlPulse('pulse');
-H.dlDone = () => dlPulse('done-pulse');
-dlBtn.addEventListener('animationend', () => dlBtn.classList.remove('pulse', 'done-pulse'));
+H.dlDone = () => {
+  dlPulse('done-pulse');
+  if (S.overlay !== 'dl-open' && !dlPageOpen()) dlBtn.classList.add('fresh');
+};
+// The icon's own bounce ends first; wait for the button's animation.
+dlBtn.addEventListener('animationend', (e) => { if (e.target === dlBtn) dlBtn.classList.remove('pulse', 'done-pulse'); });
 function placeDl() {
   const r = dlBtn.getBoundingClientRect();
   dlPop.style.top = r.bottom + 8 + 'px';
   dlPop.style.left = Math.max(8, Math.min(r.right - 360 + 6, innerWidth - 368)) + 'px';
 }
 function openDl() {
+  dlBtn.classList.remove('fresh');
   if (settingsOpen()) return;
   if (S.overlay === 'omni-open') box.blur();
   if (S.overlay === 'bm-open') closeBmMenus();
@@ -2789,7 +2768,7 @@ function addRule(ext, action, quiet) {
   rules.push({ ext, action });
   setSetting('download_rules', rules, { rerender: !quiet });
 }
-function openDownloadsPage() { S.dlTab = 'all'; closeDl(false); openSettings('downloads'); }
+function openDownloadsPage() { dlBtn.classList.remove('fresh'); S.dlTab = 'all'; closeDl(false); openSettings('downloads'); }
 function dayLabel(sec) {
   const d = new Date(sec * 1000), t = new Date(); t.setHours(0, 0, 0, 0);
   const days = Math.round((t - new Date(d).setHours(0, 0, 0, 0)) / 864e5);

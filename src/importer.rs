@@ -505,6 +505,5 @@ mod live {
                 Err(e) => println!("{} : ERROR {e}", s.browser),
             }
         }
-        println!("top sites now: {}", store.top_sites(8).len());
     }
 }

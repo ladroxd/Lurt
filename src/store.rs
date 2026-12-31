@@ -90,8 +90,6 @@ pub struct Settings {
     pub autofill: bool,
     /// Favourites pinned to the start page, in order.
     pub shortcuts: Vec<Shortcut>,
-    /// Sites (hosts) removed from the start page's most-visited tiles.
-    pub hidden_tiles: Vec<String>,
     /// Google accounts Lurt already offered to import browser data for.
     pub import_offered: Vec<String>,
     /// Bookmarks bar under the toolbar: "always" | "start" (start page only) | "never".
@@ -220,7 +218,6 @@ impl Default for Settings {
             save_passwords: true,
             autofill: true,
             shortcuts: Vec::new(),
-            hidden_tiles: Vec::new(),
             import_offered: Vec::new(),
             bookmarks_bar: "always".into(),
             history_days: 0,
@@ -459,31 +456,6 @@ impl Store {
              ORDER BY last DESC LIMIT ?2",
             params![like(q), limit],
         )
-    }
-
-    /// Start-page tiles: bookmarks first, topped up with the most-visited sites.
-    pub fn top_sites(&self, n: usize) -> Vec<Entry> {
-        let mut out = self.bookmarks();
-        out.truncate(n);
-        if out.len() < n {
-            let hosts: Vec<String> = out.iter().map(|e| crate::util::host_of(&e.url)).collect();
-            let mut seen = hosts;
-            for e in self.query(
-                "SELECT url, title, last FROM history ORDER BY visits DESC, last DESC LIMIT ?2",
-                params![like(""), 200],
-            ) {
-                let h = crate::util::host_of(&e.url);
-                if h.is_empty() || seen.contains(&h) {
-                    continue;
-                }
-                seen.push(h);
-                out.push(e);
-                if out.len() >= n {
-                    break;
-                }
-            }
-        }
-        out
     }
 
     pub fn delete_history(&self, url: &str) {

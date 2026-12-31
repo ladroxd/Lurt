@@ -644,7 +644,6 @@ body.settings-open #settings { opacity: 1; pointer-events: auto; transform: tran
 #side-body .blk { margin: 0; padding: 4px; max-height: none; }
 
 /* ---------- start page favourites, right-click menu, dialog -------------- */
-.tile.pinned .ic::before { content: ""; position: absolute; top: 5px; right: 5px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .tile .ic { position: relative; }
 #tile-add { flex: none; width: 38px; height: 38px; margin-top: -4px; border-radius: 50%; display: grid; place-items: center; color: var(--fg2);
   transition: transform .25s var(--spring), color .15s, box-shadow .25s, border-color .2s; }
@@ -825,9 +824,15 @@ body.ext-open #ext-pop { display: block; }
   font-size: 9.5px; font-weight: 700; line-height: 14px; text-align: center; background: var(--accent); color: #0b0d12; }
 #dl .n:empty { display: none; }
 #dl.pulse { animation: dl-pulse .7s var(--spring); }
-#dl.done-pulse { animation: dl-done .9s var(--ease); }
+#dl.done-pulse { animation: dl-done 1.6s var(--ease); }
+#dl.done-pulse .i { animation: dl-drop .8s var(--spring) 2; }
+/* A finished download you haven't looked at yet: stays green until you open Downloads. */
+#dl.fresh { background: color-mix(in srgb, #3ddc84 22%, transparent); }
+#dl.fresh .i { color: #22b866; }
+#dl.fresh::after { content: ""; position: absolute; right: 4px; bottom: 4px; width: 7px; height: 7px; border-radius: 50%; background: #22b866; }
 @keyframes dl-pulse { 0% { transform: scale(1); } 35% { transform: scale(1.22) translateY(2px); } 100% { transform: scale(1); } }
-@keyframes dl-done { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 40% { box-shadow: 0 0 0 5px color-mix(in srgb, #3ddc84 35%, transparent); } }
+@keyframes dl-done { 0%, 50% { box-shadow: 0 0 0 0 color-mix(in srgb, #3ddc84 80%, transparent); } 45%, 100% { box-shadow: 0 0 0 11px transparent; } }
+@keyframes dl-drop { 40% { transform: translateY(4px) scale(1.2); } }
 #dl-pop { position: fixed; z-index: 20; width: 360px; padding: 10px 8px 8px; display: none; }
 body.dl-open #dl-pop { display: block; animation: pop .2s var(--ease); }
 .dl-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 8px 10px; }
@@ -845,6 +850,8 @@ body.dl-open #dl-pop { display: block; animation: pop .2s var(--ease); }
   font-size: 9.5px; font-weight: 700; letter-spacing: .02em; color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); }
 .dl-row.failed .dl-ic, .dl-row.canceled .dl-ic, .dl-row.gone .dl-ic { color: var(--fg3); background: var(--hover); border-color: var(--hair); }
+.dl-ic img { width: 24px; height: 24px; }
+.dl-row.gone .dl-ic img, .dl-row.failed .dl-ic img, .dl-row.canceled .dl-ic img { filter: grayscale(1); opacity: .5; }
 .dl-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .dl-txt b { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-row.canceled b, .dl-row.gone b { text-decoration: line-through; opacity: .6; }

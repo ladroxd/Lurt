@@ -7,6 +7,7 @@ mod account;
 mod defaults;
 mod dialogs;
 mod extensions;
+mod fileicon;
 mod ghost;
 mod privacy;
 mod runtime;
@@ -14,6 +15,7 @@ mod blocker;
 mod glass;
 mod importer;
 mod instance;
+mod memory;
 mod pdfedit;
 mod splash;
 mod store;
@@ -132,6 +134,8 @@ struct Win {
     private: bool,
     tabs: Vec<Tab>,
     active: u32,
+    /// The tab you were on before this one, kept ready for going straight back.
+    previous: u32,
     chrome: WebView,
     window: Window,
     insets: Insets,
@@ -155,6 +159,7 @@ impl Win {
             private: false,
             tabs: Vec::new(),
             active: 0,
+            previous: 0,
             chrome,
             window,
             insets: Insets { t: 92.0, r: 8.0, b: 8.0, l: 8.0 },
@@ -200,6 +205,8 @@ struct App {
     rates_at: Option<Instant>,
     /// Translations being fetched.
     translating: u32,
+    /// How short of memory the PC was at the last check (see `memory`).
+    pressure: memory::Pressure,
     /// When old history was last auto-deleted (checked hourly).
     pruned_at: Option<Instant>,
     started: Instant,
@@ -258,6 +265,7 @@ fn main() {
             return;
         }
         defaults::repair();
+        defaults::sync_installed_version();
     }
 
     let store = Store::open();
@@ -358,6 +366,7 @@ fn main() {
         rates: None,
         rates_at: None,
         translating: 0,
+        pressure: memory::pressure(),
         started: Instant::now(),
         quit: false,
         exit_clear: None,
@@ -379,7 +388,9 @@ fn main() {
                 app.each(App::reveal_due);
                 if Instant::now() >= next_tick {
                     app.tick();
-                    next_tick = Instant::now() + Duration::from_secs(if app.all_ready() { 60 } else { 1 });
+                    // Short of memory, tabs sleep after a minute: look more often.
+                    let wait = if !app.all_ready() { 1 } else if app.pressure == memory::Pressure::None { 60 } else { 20 };
+                    next_tick = Instant::now() + Duration::from_secs(wait);
                 }
             }
             Event::UserEvent(ev) => app.on_event(ev),
@@ -1189,22 +1200,23 @@ impl App {
         }
         self.w.active = id;
         self.w.overlay = false;
+        if prev != id {
+            self.w.previous = prev;
+        }
         for t in &self.w.tabs {
             if t.id != id {
                 if let Some(v) = &t.view {
                     let _ = v.set_visible(false);
-                    let _ = v.set_memory_usage_level(MemoryUsageLevel::Low);
                 }
             }
         }
+        self.pressure = memory::pressure();
+        self.apply_memory_levels();
         self.wake(id);
         if let Some(t) = self.tab_mut(id) {
             t.last_active = now;
         }
         self.send_preview(id);
-        if let Some(v) = self.active_view() {
-            let _ = v.set_memory_usage_level(MemoryUsageLevel::Normal);
-        }
         self.show_active();
         self.push_state();
     }
@@ -1317,17 +1329,19 @@ impl App {
             self.pruned_at = Some(Instant::now());
             self.store.prune_history(self.settings.history_days);
         }
+        self.pressure = memory::pressure();
         self.each(App::sleep_idle);
+        self.each(|app| app.apply_memory_levels());
         self.refresh_rates();
         self.save_session();
     }
 
     fn sleep_idle(&mut self) {
         let mins = self.settings.sleep_minutes;
-        if mins == 0 {
-            return;
-        }
-        let limit = Duration::from_secs(u64::from(mins) * 60);
+        // Sooner when memory is short, except for the tab you just came from.
+        let Some(usual) = memory::Pressure::None.sleep_after(mins) else { return };
+        let Some(limit) = self.pressure.sleep_after(mins) else { return };
+        let previous = self.w.previous;
         let mut slept = false;
         let downloading: Vec<u32> = self.dl_tabs.iter().map(|d| d.1).collect();
         for t in self.w.tabs.iter_mut() {
@@ -1335,7 +1349,7 @@ impl App {
                 && !t.private
                 && !t.editing
                 && !downloading.contains(&t.id)
-                && t.last_active.elapsed() > limit
+                && t.last_active.elapsed() > if t.id == previous { usual } else { limit }
                 && t.view.as_ref().is_some_and(|v| !tabs::is_playing_audio(v))
             {
                 t.view = None;
@@ -1347,6 +1361,18 @@ impl App {
         }
         if slept {
             self.push_state();
+        }
+    }
+
+    /// Short of memory, hidden tabs give theirs back, all but the one you just came from.
+    /// With enough to spare they keep it, so switching to them is instant.
+    fn apply_memory_levels(&self) {
+        let short = self.pressure != memory::Pressure::None;
+        for t in &self.w.tabs {
+            if let Some(v) = &t.view {
+                let low = short && t.id != self.w.active && t.id != self.w.previous;
+                let _ = v.set_memory_usage_level(if low { MemoryUsageLevel::Low } else { MemoryUsageLevel::Normal });
+            }
         }
     }
 
@@ -1423,8 +1449,6 @@ impl App {
     fn send_list(&self, kind: &str, q: &str) {
         let items = match kind {
             "history" => self.store.history(q, 300),
-            // Extra candidates so the UI can skip hidden and pinned sites.
-            "top" => self.store.top_sites(40),
             _ => self.store.bookmarks(),
         };
         self.send(json!({ "t": "list", "kind": kind, "items": items }));
@@ -2075,7 +2099,6 @@ impl App {
                     if host.is_empty() || s.shortcuts.iter().any(|x| util::host_of(&x.url) == host && x.url == url) {
                         continue;
                     }
-                    s.hidden_tiles.retain(|h| *h != host);
                     let title = if title.trim().is_empty() { host.clone() } else { title };
                     s.shortcuts.push(store::Shortcut { title, url });
                 }
@@ -2087,7 +2110,6 @@ impl App {
                     Err(e) => format!("Import from {from} failed: {e}"),
                 };
                 self.send(json!({ "t": "imported", "text": text }));
-                self.send_list("top", "");
                 self.bookmarks_changed();
             }
         }
@@ -2231,7 +2253,8 @@ impl App {
             }
             "tearMove" => self.show_ghost(id),
             "tearEnd" => ghost::hide(),
-            "activate" => self.activate(id),
+            // The strip reports every click; only Rust knows which tab is active by now.
+            "activate" if id != self.w.active => self.activate(id),
             "hole" => {
                 let r: Vec<f64> = m["r"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 self.w.hole = <[f64; 5]>::try_from(r).ok();
@@ -2489,7 +2512,6 @@ impl App {
             "clearHistoryRange" => {
                 let n = self.store.clear_history_since(m["secs"].as_i64().unwrap_or(-1).max(0));
                 self.send_list("history", &s("q"));
-                self.send_list("top", "");
                 self.toast(&format!("Deleted {n} history {}", if n == 1 { "entry" } else { "entries" }));
             }
             "clearHistory" => {
@@ -2519,8 +2541,6 @@ impl App {
                 self.store.save_settings(&self.settings);
                 self.bookmarks_changed();
                 self.send_list("history", "");
-                // The start page's favourites come from bookmarks and history: reload them.
-                self.send_list("top", "");
                 self.toast("All browser data deleted");
             }
             "clearData" => {
@@ -2559,6 +2579,14 @@ impl App {
                     c.arg("/select,");
                 }
                 let _ = c.arg(&path).spawn();
+            }
+            // The UI asks once per file and keeps the answer under `key`.
+            "dlIcon" => {
+                let id = m["id"].as_u64().unwrap_or(0) as u32;
+                let Some(d) = self.downloads.iter().find(|d| d.id == id) else { return };
+                if let Some(img) = fileicon::data_url(&d.path) {
+                    self.send(json!({ "t": "dlIcon", "id": id, "key": s("key"), "img": img }));
+                }
             }
             "dlFolder" => {
                 let _ = std::process::Command::new("explorer").arg(self.download_dir()).spawn();

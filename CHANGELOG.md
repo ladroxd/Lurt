@@ -8,6 +8,24 @@ All notable changes to Lurt are listed here, newest first.
 ### Changed
 ### Fixed
 
+## [0.9.4] - 2026-12-31
+
+### Added
+
+- Lurt adapts to how much memory your PC has free: when it runs short, background tabs sleep sooner (after 1 minute when it is very short), and the tab you just left stays ready. With memory to spare, hidden tabs keep theirs, so switching is quicker.
+- The download button bounces when a file finishes, and stays green until you open Downloads.
+- The downloads list shows each file's Windows icon.
+
+### Changed
+
+- The start page shows only the favourites you add. Sites are no longer put there because you visited or bookmarked them.
+
+### Fixed
+
+- Minimize, maximize and close work while the startup skeleton is showing.
+- Clicking back to the tab you just left is no longer ignored while Lurt is busy.
+- Windows' Installed apps list shows the right version after Lurt updates itself.
+
 ## [0.9.3] - 2026-12-31
 
 ### Added

@@ -198,6 +198,23 @@ pub fn repair() {
     }
 }
 
+/// What `LurtSetup.exe` wrote for Windows' list of installed apps (see installer.iss).
+const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7E1B6C0A-4B0E-4E0B-9C57-2D9A1F6B8C31}_is1";
+
+/// The updater only swaps Lurt.exe, so bring the version Windows shows under Installed apps
+/// up to date. Only for the installed copy: another one (a test build, say) leaves it alone.
+pub fn sync_installed_version() {
+    let version = env!("CARGO_PKG_VERSION");
+    let Some(dir) = read(UNINSTALL, "InstallLocation") else { return };
+    let installed = std::env::current_exe().is_ok_and(|me| {
+        me.parent().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(dir.trim_end_matches('\\')))
+    });
+    if installed && read(UNINSTALL, "DisplayVersion").as_deref() != Some(version) {
+        let _ = write(UNINSTALL, "DisplayVersion", version);
+        let _ = write(UNINSTALL, "DisplayName", &format!("Lurt version {version}"));
+    }
+}
+
 /// Windows' page for choosing default apps.
 pub fn open_settings() {
     unsafe {

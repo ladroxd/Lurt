@@ -4,6 +4,8 @@
 //! Instead of an empty window, Lurt draws a shimmering skeleton of its own layout in a
 //! tiny per-pixel-alpha window laid over the real one, using no engine at all. When the
 //! real UI has painted, the skeleton fades out.
+//!
+//! Its minimize, maximize and close buttons work, so a slow start never traps you.
 
 use std::{cell::RefCell, ffi::c_void, time::Instant};
 
@@ -17,9 +19,11 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, RegisterClassExW,
-            SW_SHOWNOACTIVATE, SetTimer, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSEXW,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW,
+            IDC_ARROW, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SW_HIDE,
+            SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW, ShowWindow,
+            ULW_ALPHA, UpdateLayeredWindow, WM_CLOSE, WM_LBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::w,
@@ -86,6 +90,9 @@ impl Default for Shape {
 
 struct Splash {
     hwnd: HWND,
+    /// The browser window the skeleton covers.
+    owner: HWND,
+    scale: f32,
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
@@ -109,7 +116,45 @@ const TIMER: usize = 0x4C55;
 const FADE_MS: f32 = 160.0;
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_LBUTTONUP {
+        // Client coordinates, packed as two signed 16-bit numbers.
+        click(l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
+        return LRESULT(0);
+    }
     unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+/// Which window button is at (`x`, `y`) physical pixels in a `w`-wide window:
+/// 0 minimize, 1 maximize, 2 close. They are 46x34 each in the top-right corner.
+fn button_at(x: i32, y: i32, w: i32, scale: f32) -> Option<usize> {
+    let from_left = x as f32 / scale - (w as f32 / scale - 138.0);
+    let inside = (0.0..138.0).contains(&from_left) && (0.0..34.0).contains(&(y as f32 / scale));
+    inside.then(|| (from_left / 46.0) as usize)
+}
+
+fn click(x: i32, y: i32) {
+    // Don't hold the borrow: the calls below can send messages back to this thread.
+    let hit = SPLASH.with(|c| c.borrow().as_ref().and_then(|s| Some((button_at(x, y, s.w, s.scale)?, s.hwnd, s.owner))));
+    let Some((button, hwnd, owner)) = hit else { return };
+    unsafe {
+        match button {
+            // Windows hides and restores the skeleton along with its owner.
+            0 => {
+                let _ = ShowWindow(owner, SW_MINIMIZE);
+            }
+            // The skeleton is drawn for the old size, so drop it.
+            1 => {
+                let _ = ShowWindow(owner, SW_MAXIMIZE);
+                dismiss();
+            }
+            // Disappear at once; the event loop quits as usual when it gets the message.
+            _ => {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = ShowWindow(owner, SW_HIDE);
+                let _ = PostMessageW(Some(owner), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
 }
 
 /// Show the skeleton over the client area at (`x`, `y`), `w`×`h` physical pixels.
@@ -124,11 +169,13 @@ pub fn show(owner: HWND, x: i32, y: i32, w: i32, h: i32, look: &Look) {
             lpfnWndProc: Some(wndproc),
             hInstance: module.into(),
             lpszClassName: w!("LurtSplash"),
+            // Without one, the pointer keeps the "starting" spinner over the buttons.
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let Ok(hwnd) = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("LurtSplash"),
             w!(""),
             WS_POPUP,
@@ -168,6 +215,8 @@ pub fn show(owner: HWND, x: i32, y: i32, w: i32, h: i32, look: &Look) {
         let (base, mask) = paint(w, h, look);
         let s = Splash {
             hwnd,
+            owner,
+            scale: look.scale,
             dc,
             bmp,
             old,
@@ -193,11 +242,19 @@ pub fn show(owner: HWND, x: i32, y: i32, w: i32, h: i32, look: &Look) {
 
 /// Fade the skeleton out; the real UI is on screen underneath.
 pub fn dismiss() {
-    SPLASH.with(|c| {
-        if let Some(s) = c.borrow_mut().as_mut() {
+    let hwnd = SPLASH.with(|c| {
+        c.borrow_mut().as_mut().map(|s| {
             s.fade_from.get_or_insert_with(Instant::now);
-        }
+            s.hwnd
+        })
     });
+    // Clicks go straight to the real UI while the skeleton fades.
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_TRANSPARENT.0 as isize);
+        }
+    }
 }
 
 unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
@@ -504,6 +561,17 @@ fn paint(w: i32, h: i32, look: &Look) -> (Vec<u32>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_buttons_hit() {
+        // 1000 CSS pixels wide at 150%.
+        let at = |x: f32, y: f32| button_at((x * 1.5) as i32, (y * 1.5) as i32, 1500, 1.5);
+        assert_eq!(at(870.0, 10.0), Some(0));
+        assert_eq!(at(920.0, 10.0), Some(1));
+        assert_eq!(at(990.0, 30.0), Some(2));
+        assert_eq!(at(850.0, 10.0), None);
+        assert_eq!(at(990.0, 40.0), None);
+    }
 
     /// Render the skeleton to a BMP for eyeballing: `LURT_SPLASH_OUT=dir cargo test splash -- --ignored`
     #[test]
