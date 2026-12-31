@@ -1,0 +1,63 @@
+﻿LURT TERMS OF USE
+
+Please read this before installing. It is short.
+
+
+1. FREE AND OPEN SOURCE
+
+Lurt is free. You can use, copy, change and share it under the MIT License, which is printed in full at the end.
+
+
+2. NO WARRANTY
+
+Lurt is provided as it is, without any warranty. Its developer is not liable for damage or lost data that comes from using it. Keep your own copies of anything important.
+
+
+3. YOUR PRIVACY
+
+Lurt has no servers, accounts, analytics or telemetry. History, bookmarks and settings stay on this PC, and uninstalling Lurt leaves them there.
+
+To work, Lurt connects to the websites you open, your search engine, the hosts of its ad-blocking lists, and GitHub to look for updates. The full policy says what else it can connect to and when:
+https://github.com/ladroxd/Lurt/blob/main/PRIVACY.md
+
+
+4. WEBSITES ARE NOT PART OF LURT
+
+What you open, download or sign in to is between you and that website. Lurt blocks ads and trackers unless you turn that off, and some websites do not allow blocking in their own terms.
+
+
+5. MICROSOFT WEBVIEW2
+
+Lurt shows pages with the Microsoft Edge WebView2 Runtime. If this PC does not have it, Setup downloads and installs it from Microsoft. Microsoft's own terms and privacy statement apply to it:
+https://privacy.microsoft.com/privacystatement
+
+
+6. UPDATES
+
+Lurt looks for a new version each time it starts, and installs it only if you say yes.
+
+
+----------------------------------------
+
+
+MIT License
+
+Copyright (c) 2026 ladroxd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

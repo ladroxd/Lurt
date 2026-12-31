@@ -238,6 +238,13 @@ pub fn mark(label: &str) {
 
 fn main() {
     T0.get_or_init(Instant::now);
+    // Setup's "Make Lurt my default browser": list this copy, then let the user pick it.
+    if std::env::args().nth(1).as_deref() == Some("--make-default") {
+        if defaults::register().is_ok() {
+            defaults::open_settings();
+        }
+        return;
+    }
     let event_loop = EventLoopBuilder::<Ev>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 

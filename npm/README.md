@@ -12,7 +12,7 @@ lurt github.com     # open a page (or search terms) in a new tab
 Update with `npm update -g @ladroxd/lurt`, remove with `npm uninstall -g @ladroxd/lurt`.
 Your settings, history and mods live in `%APPDATA%\Lurt` and stay when you uninstall.
 
-Lurt is also a plain download, no installer needed: [Lurt.exe](https://github.com/ladroxd/Lurt/releases/latest/download/Lurt.exe).
+Without npm: [LurtSetup.exe](https://github.com/ladroxd/Lurt/releases/latest/download/LurtSetup.exe).
 Source, features and shortcuts: [github.com/ladroxd/Lurt](https://github.com/ladroxd/Lurt).
 
 Lurt collects nothing ([privacy policy](https://github.com/ladroxd/Lurt/blob/main/PRIVACY.md)). MIT License.

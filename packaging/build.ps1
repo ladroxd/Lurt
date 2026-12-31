@@ -1,6 +1,5 @@
 # Builds everything a release needs into dist\:
 #   Lurt.exe           what the installer installs (also the npm package and older updaters)
-#   Lurt-Portable.exe  single file, writes nothing to the registry
 #   LurtSetup.exe      Inno Setup installer
 # and a .sha256 beside each. Needs Rust, the MSVC build tools and Inno Setup 6.
 #
@@ -33,7 +32,6 @@ function Build($name, [string[]]$extra) {
     if ($text -match '(?i)(vcruntime|msvcp)\d+[_\d]*\.dll') { throw "$name still needs $($Matches[0])" }
 }
 
-Build 'Lurt-Portable.exe' @('--features', 'portable')
 Build 'Lurt.exe' @()
 
 # Microsoft's WebView2 installer, carried inside LurtSetup.exe for PCs without the runtime.
@@ -48,7 +46,7 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches
 & $iscc /Qp "/DAppVersion=$version" "/DAppExe=$dist\Lurt.exe" "/DBootstrapper=$bootstrapper" "/DOutDir=$dist" packaging\installer.iss
 if ($LASTEXITCODE) { throw 'Inno Setup failed' }
 
-foreach ($name in 'Lurt.exe', 'Lurt-Portable.exe', 'LurtSetup.exe') {
+foreach ($name in 'Lurt.exe', 'LurtSetup.exe') {
     $hash = (Get-FileHash (Join-Path $dist $name) -Algorithm SHA256).Hash.ToLower()
     "$hash  $name" | Out-File -Encoding ascii (Join-Path $dist "$name.sha256")
 }
